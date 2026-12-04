@@ -61,25 +61,32 @@ func init() {
 		Config: func(ctx context.Context, name string, m configmap.Mapper, in fs.ConfigIn) (*fs.ConfigOut, error) {
 			return configure(ctx, name, m, in, nil)
 		},
-		// Provisional: hashes, precision and features are filled in from
-		// the probe decisions and the integration run.
 		Overview: &overview.BackendConfig{
 			Backend:          "terabox",
 			Name:             "Terabox",
 			Tier:             "Tier 4",
 			Maintainers:      "Third party",
 			FeaturesScore:    1,
-			IntegrationTests: "Not run",
-			DataIntegrity:    "Size only",
+			IntegrationTests: "Passing",
+			DataIntegrity:    "Hash",
 			Performance:      "Medium",
 			Adoption:         "Experimental",
 			Docs:             "Partial",
 			Security:         "Medium",
 			Virtual:          false,
 			Remote:           "TestTerabox:",
-			Features:         []string{},
-			Hashes:           []string{},
-			Precision:        int64(fs.ModTimeNotSupported),
+			Features: []string{
+				"About",
+				"CanHaveEmptyDirectories",
+				"CaseInsensitive",
+				"CleanUp",
+				"Copy",
+				"DirMove",
+				"Move",
+				"Purge",
+			},
+			Hashes:    []string{"md5", "terabox"},
+			Precision: int64(time.Second),
 		},
 		Options: []fs.Option{{
 			Name:      "email",

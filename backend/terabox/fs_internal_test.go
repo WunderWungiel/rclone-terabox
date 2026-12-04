@@ -185,3 +185,51 @@ func TestModTime(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, o.ModTime(context.Background()).Equal(time.Unix(1600000000, 0)))
 }
+
+// TestOverviewMatchesFs keeps the registered overview in step with what
+// the backend really offers.
+func TestOverviewMatchesFs(t *testing.T) {
+	ft := newFake(t)
+	f, err := mkRootFs(t, ft, "")
+	require.NoError(t, err)
+	ri, err := fs.Find("terabox")
+	require.NoError(t, err)
+	ov := ri.Overview
+	require.NotNil(t, ov)
+
+	var features []string
+	for name, on := range f.Features().Enabled() {
+		if on {
+			features = append(features, name)
+		}
+	}
+	assert.ElementsMatch(t, features, ov.Features)
+	var hashes []string
+	for _, ht := range f.Hashes().Array() {
+		hashes = append(hashes, ht.String())
+	}
+	assert.ElementsMatch(t, hashes, ov.Hashes)
+	assert.Equal(t, int64(f.Precision()), ov.Precision)
+	assert.Equal(t, "Passing", ov.IntegrationTests)
+	assert.Equal(t, "Hash", ov.DataIntegrity)
+}
+
+// TestDefaultEncoding pins the encoder to what `rclone test info
+// --terabox-encoding None` found unsafe (see info.json).
+func TestDefaultEncoding(t *testing.T) {
+	enc := defaultEncoding
+	for _, name := range []string{
+		"a*b", "a:b", "a<b", "a>b", "a?b", `a"b`, `a\b`, "a|b", "a/b",
+		"a\x01b", "a\tb", "a\nb", "a\x1fb", "a\x7fb", "a\xbf\xfeb",
+		"ab ", "ab.", ".", "..",
+	} {
+		assert.NotEqual(t, name, enc.FromStandardName(name), "%q must be encoded", name)
+		assert.Equal(t, name, enc.Decode(enc.FromStandardName(name)), "%q must round-trip", name)
+	}
+	for _, name := range []string{
+		" ab", ".ab", "~ab", "a#b", "a%b", "a&b", "a+b", "a'b", "a`b", "a$b",
+		"a;b", "a!b", "a[b]", "a b", "a.b", "ü ñ ï",
+	} {
+		assert.Equal(t, name, enc.FromStandardName(name), "%q is safe and must not be encoded", name)
+	}
+}
