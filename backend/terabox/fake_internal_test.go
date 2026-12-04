@@ -1,0 +1,293 @@
+package terabox
+
+import (
+	"context"
+	"crypto/md5"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"sync"
+	"testing"
+
+	"github.com/rclone/rclone/fs/config/configmap"
+	"github.com/stretchr/testify/require"
+)
+
+// fakeHost is the host name tests use for the fake Terabox: every host
+// is dialled to the fake's listener, so subdomains (dm.terabox.test)
+// reach it too.
+const fakeHost = "www.terabox.test"
+
+// fixtureBody returns the "body" of testdata/<name>.json.
+func fixtureBody(t testing.TB, name string) map[string]any {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", name+".json"))
+	require.NoError(t, err)
+	var w struct {
+		Body map[string]any `json:"body"`
+	}
+	require.NoError(t, json.Unmarshal(b, &w))
+	return w.Body
+}
+
+type fakeItem struct {
+	id    uint64
+	isDir bool
+	data  []byte
+	mtime int64
+}
+
+// fakeTerabox is an in-memory Terabox web API.
+type fakeTerabox struct {
+	t   testing.TB
+	srv *httptest.Server
+
+	mu     sync.Mutex
+	hits   map[string]int        // endpoint path -> requests
+	hosts  []string              // Host of every request, in order
+	forms  map[string]url.Values // last PostForm per endpoint
+	nextID uint64
+	tree   map[string]*fakeItem // path -> item ("/" always a dir)
+
+	// cookie is the ndus value that is accepted.
+	cookie string
+	// badCookieAfter rejects the cookie after that many API calls have
+	// been answered (0 = never).
+	badCookieAfter int
+	apiCalls       int
+
+	jsToken          string // the token the home page serves
+	tokenAlwaysStale bool   // reject every token
+
+	// failNext queues errnos per endpoint, answered before anything else.
+	failNext map[string][]int
+	// failHTTP queues HTTP statuses per endpoint.
+	failHTTP map[string][]int
+	// alwaysErrno answers every request to the endpoint with that errno.
+	alwaysErrno map[string]int
+	// domainPrefix answers the first API call with -6 and this
+	// Url-Domain-Prefix header.
+	domainPrefix string
+	prefixSent   bool
+	// setCookie is sent as Set-Cookie on every API answer.
+	setCookie string
+}
+
+func newFake(t testing.TB) *fakeTerabox {
+	ft := &fakeTerabox{
+		t:           t,
+		hits:        map[string]int{},
+		forms:       map[string]url.Values{},
+		nextID:      1000,
+		tree:        map[string]*fakeItem{"/": {id: 1, isDir: true}},
+		cookie:      "good",
+		jsToken:     "goodtoken",
+		failNext:    map[string][]int{},
+		failHTTP:    map[string][]int{},
+		alwaysErrno: map[string]int{},
+	}
+	ft.srv = httptest.NewServer(http.HandlerFunc(ft.serve))
+	t.Cleanup(ft.srv.Close)
+	return ft
+}
+
+// baseURL is the fake's API base URL under fakeHost.
+func (ft *fakeTerabox) baseURL() string {
+	_, port, _ := net.SplitHostPort(ft.srv.Listener.Addr().String())
+	return "http://" + fakeHost + ":" + port
+}
+
+// client returns an HTTP client that dials every host to the fake.
+func (ft *fakeTerabox) client() *http.Client {
+	addr := ft.srv.Listener.Addr().String()
+	tr := &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		},
+	}
+	return &http.Client{Transport: tr}
+}
+
+func (ft *fakeTerabox) hit(p string) int {
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
+	return ft.hits[p]
+}
+
+func (ft *fakeTerabox) addFile(p string, data []byte) {
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
+	ft.mkdirAllLocked(path.Dir(p))
+	ft.nextID++
+	ft.tree[p] = &fakeItem{id: ft.nextID, data: data, mtime: 1600000000}
+}
+
+func (ft *fakeTerabox) mkdirAllLocked(p string) {
+	for d := p; d != "/" && d != "."; d = path.Dir(d) {
+		if _, ok := ft.tree[d]; !ok {
+			ft.nextID++
+			ft.tree[d] = &fakeItem{id: ft.nextID, isDir: true}
+		}
+	}
+}
+
+func (ft *fakeTerabox) reply(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=UTF-8")
+	if ft.setCookie != "" {
+		w.Header().Add("Set-Cookie", ft.setCookie)
+	}
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func errnoBody(code int) map[string]any {
+	return map[string]any{"errno": code, "request_id": 1}
+}
+
+// tokenEndpoints need a valid jsToken (D2).
+var tokenEndpoints = map[string]int{"/api/filemanager": 450016, "/api/precreate": 4000023}
+
+func (ft *fakeTerabox) serve(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	p := r.URL.Path
+	ft.mu.Lock()
+	ft.hits[p]++
+	ft.hosts = append(ft.hosts, r.Host)
+	ft.forms[p] = r.PostForm
+	if p == "/" || p == "/main" {
+		token := ft.jsToken
+		ft.mu.Unlock()
+		_, _ = fmt.Fprintf(w, `<html><script>decodeURIComponent("function%%20fn%%28a%%29%%7Bwindow.jsToken%%20%%3D%%20a%%7D%%3Bfn%%28%%22%s%%22%%29")</script></html>`, token)
+		return
+	}
+	if q := ft.failHTTP[p]; len(q) > 0 {
+		ft.failHTTP[p] = q[1:]
+		ft.mu.Unlock()
+		http.Error(w, "fake failure", q[0])
+		return
+	}
+	if ft.domainPrefix != "" && !ft.prefixSent {
+		ft.prefixSent = true
+		ft.mu.Unlock()
+		w.Header().Set("Url-Domain-Prefix", ft.domainPrefix)
+		ft.reply(w, errnoBody(-6))
+		return
+	}
+	cookieOK := false
+	if c, err := r.Cookie("ndus"); err == nil && c.Value == ft.cookie {
+		cookieOK = ft.badCookieAfter == 0 || ft.apiCalls < ft.badCookieAfter
+	}
+	if !cookieOK {
+		ft.mu.Unlock()
+		ft.reply(w, errnoBody(-6))
+		return
+	}
+	ft.apiCalls++
+	if code, ok := tokenEndpoints[p]; ok && (ft.tokenAlwaysStale || r.Form.Get("jsToken") != ft.jsToken) {
+		ft.mu.Unlock()
+		ft.reply(w, errnoBody(code))
+		return
+	}
+	if q := ft.failNext[p]; len(q) > 0 {
+		ft.failNext[p] = q[1:]
+		ft.mu.Unlock()
+		ft.reply(w, errnoBody(q[0]))
+		return
+	}
+	if code, ok := ft.alwaysErrno[p]; ok {
+		ft.mu.Unlock()
+		ft.reply(w, errnoBody(code))
+		return
+	}
+	ft.mu.Unlock()
+	switch p {
+	case "/api/check/login":
+		ft.reply(w, fixtureBody(ft.t, "checklogin"))
+	case "/api/list":
+		ft.serveList(w, r)
+	case "/api/quota":
+		ft.reply(w, fixtureBody(ft.t, "quota"))
+	case "/api/home/info":
+		ft.reply(w, fixtureBody(ft.t, "homeinfo"))
+	case "/rest/2.0/membership/proxy/user":
+		ft.reply(w, fixtureBody(ft.t, "membership"))
+	case "/rest/2.0/pcs/file":
+		ft.reply(w, fixtureBody(ft.t, "locateupload"))
+	case "/api/filemanager", "/api/precreate":
+		ft.reply(w, errnoBody(0))
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (ft *fakeTerabox) item(p string, it *fakeItem) map[string]any {
+	isdir := 0
+	if it.isDir {
+		isdir = 1
+	}
+	return map[string]any{
+		"fs_id": it.id, "path": p, "server_filename": path.Base(p), "isdir": isdir,
+		"size": len(it.data), "local_mtime": it.mtime, "server_mtime": it.mtime,
+		"md5": md5hex(it.data),
+	}
+}
+
+func (ft *fakeTerabox) serveList(w http.ResponseWriter, r *http.Request) {
+	dir := r.Form.Get("dir")
+	ft.mu.Lock()
+	d, ok := ft.tree[dir]
+	if !ok || !d.isDir {
+		ft.mu.Unlock()
+		ft.reply(w, errnoBody(-9))
+		return
+	}
+	var names []string
+	for p := range ft.tree {
+		if p != "/" && path.Dir(p) == dir {
+			names = append(names, p)
+		}
+	}
+	sort.Strings(names)
+	list := []map[string]any{}
+	for _, p := range names {
+		list = append(list, ft.item(p, ft.tree[p]))
+	}
+	ft.mu.Unlock()
+	ft.reply(w, map[string]any{"errno": 0, "list": list})
+}
+
+// newTestFs makes an Fs wired to the fake, with the given extra options.
+func newTestFs(t testing.TB, ctx context.Context, ft *fakeTerabox, m configmap.Simple) *Fs {
+	t.Helper()
+	if m == nil {
+		m = configmap.Simple{}
+	}
+	if _, ok := m["cookie"]; !ok {
+		m["cookie"] = "ndus=" + ft.cookie + "; lang=en"
+	}
+	opt := &Options{
+		Cookie:            m["cookie"],
+		Domain:            ft.baseURL(),
+		BaseURL:           m["base_url"],
+		Email:             m["email"],
+		Password:          m["password"],
+		UserAgent:         defaultUserAgent,
+		UploadConcurrency: 4,
+	}
+	f := newClientFs(ctx, "TestFake", opt, m)
+	f.setHTTPClient(ft.client())
+	return f
+}
+
+// md5hex is used by the fake to fill md5 fields.
+func md5hex(b []byte) string {
+	sum := md5.Sum(b)
+	return hex.EncodeToString(sum[:])
+}

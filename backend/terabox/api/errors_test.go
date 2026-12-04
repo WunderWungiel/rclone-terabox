@@ -32,3 +32,17 @@ func TestErrorMessage(t *testing.T) {
 	assert.Contains(t, (&Error{Status: 500}).Error(), "500")
 	assert.False(t, errors.Is(&Error{Errno: 104}, ErrBadCookie))
 }
+
+func TestClassification(t *testing.T) {
+	for _, c := range []int{31034, 31080, 36001, 36012, 36031, 9001} {
+		assert.True(t, IsRetryable(c), "%d", c)
+	}
+	for _, c := range []int{0, -6, -8, -9, 2, 58, 104, 450016} {
+		assert.False(t, IsRetryable(c), "%d", c)
+	}
+	assert.True(t, IsRateLimit(31034))
+	assert.False(t, IsRateLimit(31080))
+	assert.True(t, IsStaleToken(4000023))
+	assert.True(t, IsStaleToken(450016))
+	assert.False(t, IsStaleToken(-6))
+}

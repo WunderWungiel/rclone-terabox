@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 )
 
 // ErrBadCookie is returned (wrapped) when Terabox rejects the session
@@ -52,6 +53,37 @@ func (e *Error) Error() string {
 		desc = "unknown error"
 	}
 	return fmt.Sprintf("terabox: %s (errno %d)", desc, e.Errno)
+}
+
+// Error classes, from the probe (docs/terabox.md, D1, D2, D13).
+var (
+	retryableErrnos  = []int{31034, 31080, 36001, 36012, 36031, 9001}
+	rateLimitErrnos  = []int{31034}
+	staleTokenErrnos = []int{4000023, 450016}
+)
+
+// IsRetryable reports whether errno is a transient server error.
+func IsRetryable(code int) bool { return slices.Contains(retryableErrnos, code) }
+
+// IsRateLimit reports whether errno says the calls are too frequent.
+// Rate-limit errnos are also retryable.
+func IsRateLimit(code int) bool { return slices.Contains(rateLimitErrnos, code) }
+
+// IsStaleToken reports whether errno says the jsToken is missing or
+// stale.
+func IsStaleToken(code int) bool { return slices.Contains(staleTokenErrnos, code) }
+
+// IsBadCookie reports whether e says the session cookie was rejected:
+// errno 104, or -6 without a Url-Domain-Prefix header (with the header,
+// -6 means the account lives on another host).
+func IsBadCookie(e *Error) bool {
+	switch e.Errno {
+	case 104:
+		return true
+	case -6:
+		return e.Header.Get("Url-Domain-Prefix") == ""
+	}
+	return false
 }
 
 // errorDescriptions maps errno values to messages (from the web client).
