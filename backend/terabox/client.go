@@ -62,6 +62,12 @@ type Fs struct {
 	// tokenMu serialises jsToken fetches.
 	tokenMu sync.Mutex
 
+	// loginMu serialises logins and guards lastLogin.
+	loginMu   sync.Mutex
+	lastLogin time.Time
+
+	features *fs.Features
+
 	// recoverAuth is called once per call when the cookie is rejected,
 	// with the cookie that was rejected. If it returns nil the call is
 	// retried once.

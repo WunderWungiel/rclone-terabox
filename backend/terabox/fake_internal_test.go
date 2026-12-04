@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 
@@ -79,6 +80,11 @@ type fakeTerabox struct {
 	prefixSent   bool
 	// setCookie is sent as Set-Cookie on every API answer.
 	setCookie string
+
+	// passport (login) state
+	loginCalls    int
+	captchaNext   bool // answer the next login with a verification request
+	wrongPassword bool // answer every login as a failed one
 }
 
 func newFake(t testing.TB) *fakeTerabox {
@@ -161,6 +167,13 @@ func (ft *fakeTerabox) serve(w http.ResponseWriter, r *http.Request) {
 	ft.hits[p]++
 	ft.hosts = append(ft.hosts, r.Host)
 	ft.forms[p] = r.PostForm
+	if strings.HasPrefix(p, "/passport/") || strings.HasPrefix(p, "/wap/") {
+		ft.mu.Unlock()
+		if !ft.servePassport(w, r) {
+			http.NotFound(w, r)
+		}
+		return
+	}
 	if p == "/" || p == "/main" {
 		token := ft.jsToken
 		ft.mu.Unlock()
