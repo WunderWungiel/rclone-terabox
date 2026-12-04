@@ -1,0 +1,20 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json; charset=UTF-8"
+  },
+  "body": {
+    "block_list": [
+      0,
+      1
+    ],
+    "errmsg": "",
+    "errno": 0,
+    "newno": "",
+    "path": "/rclone-probe/s20m.bin",
+    "request_id": 1000000000000000001,
+    "return_type": 1,
+    "server_time": 1796370430,
+    "uploadid": "N1-UPLOADID"
+  }
+}

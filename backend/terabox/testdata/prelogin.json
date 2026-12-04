@@ -1,0 +1,16 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/Json; charset=utf-8"
+  },
+  "body": {
+    "code": 0,
+    "data": {
+      "random": "7",
+      "seval": "SEVAL0000000000000000000000000000",
+      "timestamp": 1796370560
+    },
+    "logid": 1000001,
+    "msg": ""
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/Json; charset=utf-8"
+  },
+  "setCookies": [
+    {
+      "name": "ndus",
+      "maxAge": 31536000,
+      "domain": ".terabox.com"
+    }
+  ],
+  "body": {
+    "code": 0,
+    "data": {
+      "cur_country": "XX",
+      "displayName": "probe-user",
+      "headUrl": "https://example.test/head.png",
+      "need_protect": 0,
+      "reg_country": "XX",
+      "reg_time": "1700000000",
+      "region_domain_prefix": "www",
+      "url_domain_prefix": "www"
+    },
+    "logid": 1000001,
+    "msg": ""
+  }
+}

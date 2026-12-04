@@ -1,0 +1,12 @@
+{
+  "status": 403,
+  "headers": {
+    "Content-Type": "text/plain; charset=utf-8"
+  },
+  "body": {
+    "error_code": 31362,
+    "error_msg": "sign error",
+    "error_info": "",
+    "request_id": 1000000000000000001
+  }
+}

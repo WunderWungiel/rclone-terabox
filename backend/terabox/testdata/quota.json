@@ -1,0 +1,22 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json; charset=UTF-8"
+  },
+  "body": {
+    "errmsg": "",
+    "errno": 0,
+    "expire": false,
+    "extra": {
+      "init_quota_type": "permanent_30g_temp_994g",
+      "time_limit_quota_expire_time": 1798960629
+    },
+    "free": 32212254720,
+    "newno": "",
+    "request_id": 1000000000000000001,
+    "sbox_used": 0,
+    "server_time": 1796370650,
+    "total": 1099511627776,
+    "used": 16901323
+  }
+}

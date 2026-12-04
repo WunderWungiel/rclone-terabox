@@ -1,0 +1,16 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json; charset=UTF-8"
+  },
+  "body": {
+    "errno": 12,
+    "info": [
+      {
+        "errno": -8,
+        "path": "/rclone-probe/a.bin"
+      }
+    ],
+    "request_id": 1000000000000000001
+  }
+}

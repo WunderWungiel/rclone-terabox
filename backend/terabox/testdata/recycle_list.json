@@ -1,0 +1,36 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json; charset=UTF-8"
+  },
+  "body": {
+    "errmsg": "",
+    "errno": 0,
+    "list": [
+      {
+        "category": 6,
+        "delete_type": 0,
+        "fs_id": 63581976034549,
+        "isdir": 0,
+        "leftTime": 10,
+        "local_ctime": 1796370503,
+        "local_mtime": 1600000000,
+        "md5": "6e4a7657bgaf1095efdf2d5213531296",
+        "oper_id": 1000000001,
+        "owner_id": 0,
+        "path": "/rclone-probe/del.bin",
+        "server_ctime": 1796370503,
+        "server_filename": "del.bin",
+        "server_mtime": 1796370503,
+        "share": 0,
+        "size": 9,
+        "wpfile": 0
+      }
+    ],
+    "newno": "",
+    "request_id": 1000000000000000001,
+    "server_time": 1796370504,
+    "timestamp": 1796370504,
+    "total": 0
+  }
+}

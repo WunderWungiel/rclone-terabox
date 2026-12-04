@@ -1,0 +1,25 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json; charset=UTF-8"
+  },
+  "body": {
+    "category": 6,
+    "ctime": 1796370467,
+    "errmsg": "",
+    "errno": 0,
+    "file_key": "",
+    "from_type": 1,
+    "fs_id": 614305055779146,
+    "isdir": 0,
+    "md5": "8e23f7635tb64136eddb0719602bc477",
+    "mtime": 1796370467,
+    "name": "/rclone-probe/zero-emptymd5.bin",
+    "newno": "",
+    "path": "/rclone-probe/zero-emptymd5.bin",
+    "request_id": 1000000000000000001,
+    "server_filename": "zero-emptymd5.bin",
+    "server_time": 1796370467,
+    "size": 0
+  }
+}

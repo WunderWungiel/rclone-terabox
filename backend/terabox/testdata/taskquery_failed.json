@@ -1,0 +1,29 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json; charset=UTF-8"
+  },
+  "body": {
+    "errno": 0,
+    "request_id": 1000000000000000001,
+    "task_errno": -30,
+    "status": "failed",
+    "list": [
+      {
+        "error_code": -8,
+        "from": "/rclone-probe/copysrc.bin",
+        "from_meta": {
+          "isdir": 0,
+          "mtime": "1796370653",
+          "size": 7
+        },
+        "to": "/rclone-probe/copydst.bin",
+        "to_meta": {
+          "isdir": 0,
+          "mtime": "1796370653",
+          "size": 7
+        }
+      }
+    ]
+  }
+}

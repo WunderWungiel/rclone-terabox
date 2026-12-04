@@ -1,0 +1,46 @@
+{
+  "comment": "content = math/rand seeded with 1, size bytes; size 0 = empty content (not uploaded by the probe)",
+  "files": [
+    {
+      "size": 0,
+      "contentMD5": "d41d8cd98f00b204e9800998ecf8427e",
+      "blockListMD5": "d41d8cd98f00b204e9800998ecf8427e",
+      "listMD5": ""
+    },
+    {
+      "size": 1,
+      "contentMD5": "e1e1d3d40573127e9ee0480caf1283d6",
+      "blockListMD5": "e1e1d3d40573127e9ee0480caf1283d6",
+      "listMD5": "e1e1d3d40573127e9ee0480caf1283d6",
+      "createMD5": "045057196o4a1e3bae31c6b1174b85e3"
+    },
+    {
+      "size": 4194303,
+      "contentMD5": "1375425044907ca3511efeb1ec8bd699",
+      "blockListMD5": "1375425044907ca3511efeb1ec8bd699",
+      "listMD5": "1375425044907ca3511efeb1ec8bd699",
+      "createMD5": "45b339c49qde8fbfeda893fed8b5335e"
+    },
+    {
+      "size": 4194304,
+      "contentMD5": "6ed90204cca3e2d4522f55a92e5fa5d0",
+      "blockListMD5": "6ed90204cca3e2d4522f55a92e5fa5d0",
+      "listMD5": "6ed90204cca3e2d4522f55a92e5fa5d0",
+      "createMD5": "cd80a7b3en72cfeb2f7ce0b7db849846"
+    },
+    {
+      "size": 4194305,
+      "contentMD5": "69f0ba141a4c50e052dc2e978aa1be54",
+      "blockListMD5": "8696413cfd2b951d80f9397517c44600",
+      "listMD5": "8696413cfd2b951d80f9397517c44600",
+      "createMD5": "fc08d07a0v3d8cd316e703670952f49a"
+    },
+    {
+      "size": 20971520,
+      "contentMD5": "cc66dcdbd19f2f231efac9f911ba42d8",
+      "blockListMD5": "b8bbf884c05789c96e03a6d5c2183047",
+      "listMD5": "b8bbf884c05789c96e03a6d5c2183047",
+      "createMD5": "c174ccae3h10356bc33b7520e7a86b3a"
+    }
+  ]
+}

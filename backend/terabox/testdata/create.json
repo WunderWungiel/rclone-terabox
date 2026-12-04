@@ -1,0 +1,24 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json; charset=UTF-8"
+  },
+  "body": {
+    "category": 6,
+    "ctime": 1796370453,
+    "errmsg": "",
+    "errno": 0,
+    "file_key": "",
+    "from_type": 1,
+    "fs_id": 311531883534404,
+    "isdir": 0,
+    "md5": "c174ccae3h10356bc33b7520e7a86b3a",
+    "mtime": 1796370453,
+    "name": "/rclone-probe/s20m.bin",
+    "newno": "",
+    "path": "/rclone-probe/s20m.bin",
+    "request_id": 1000000000000000001,
+    "server_time": 1796370454,
+    "size": 0
+  }
+}

@@ -1,0 +1,69 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json; charset=UTF-8"
+  },
+  "body": {
+    "data": {
+      "cur_country": {
+        "name": "PL",
+        "speed_show_ratio": 0.25,
+        "support_vip": 1,
+        "upload_speed_ratio": 0.3
+      },
+      "member_info": {
+        "alipay_mpp": "",
+        "can_cancel_renew": 0,
+        "can_trial": 0,
+        "has_iap_record": false,
+        "has_space_pri": false,
+        "is_auto_renew": 0,
+        "is_vip": 0,
+        "is_vip_level": 0,
+        "platform": 0,
+        "price_currency": "",
+        "raw_price": 0,
+        "recall_scene": 0,
+        "recall_sign_level": 0,
+        "renew_price": 0,
+        "renew_time": 0,
+        "show_grace_tips": 0,
+        "sign_order_id": "",
+        "sign_product_name": "",
+        "sign_start_time": 0,
+        "vip_end_time": 0,
+        "vip_end_time_without_grace": 0,
+        "vip_left_time": 0
+      },
+      "pay_center_version": 0,
+      "privilege_infos": [],
+      "reg_country": {
+        "name": "PL",
+        "speed_show_ratio": 0.25,
+        "support_vip": 1,
+        "upload_speed_ratio": 0.3
+      },
+      "reminder": {
+        "sign_product_level": 0,
+        "sign_status": 0,
+        "vip_expire_time": 0
+      },
+      "volume_member_info": {
+        "is_auto_renew": 0,
+        "is_vip": 0,
+        "platform": 0,
+        "price_currency": "",
+        "raw_price": 0,
+        "renew_price": 0,
+        "renew_time": 0,
+        "sign_order_id": "",
+        "sign_product_name": "",
+        "sign_start_time": 0,
+        "volume_end_time": 0
+      }
+    },
+    "error_code": 0,
+    "error_msg": "succ",
+    "request_id": 1000000000000000001
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json; charset=UTF-8"
+  },
+  "body": {
+    "errno": 0,
+    "info": [
+      {
+        "extent_tinyint4": 0,
+        "server_filename": "s20m.bin",
+        "category": 6,
+        "fs_id": 311531883534404,
+        "videotag": 0,
+        "oper_id": 1000000001,
+        "play_forbid": 0,
+        "wpfile": 0,
+        "local_mtime": 1600000000,
+        "share": 0,
+        "extent_tinyint3": 0,
+        "errno": 0,
+        "local_ctime": 1796370453,
+        "extent_tinyint5": 0,
+        "owner_type": 0,
+        "privacy": 0,
+        "real_category": "",
+        "black_tag": 0,
+        "path_md5": 0,
+        "upload_type": 2,
+        "server_ctime": 1796370453,
+        "tkbind_id": 0,
+        "extent_tinyint9": 0,
+        "size": 20971520,
+        "md5": "b8bbf884c05789c96e03a6d5c2183047",
+        "server_mtime": 1796370453,
+        "file_key": "",
+        "isdir": 0,
+        "extent_int3": 1000000001,
+        "path": "/rclone-probe/s20m.bin",
+        "from_type": 1,
+        "extent_tinyint2": 0,
+        "owner_id": 0,
+        "extent_tinyint1": 0
+      }
+    ],
+    "request_id": 1000000000000000001
+  }
+}

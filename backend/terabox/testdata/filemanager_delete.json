@@ -1,0 +1,16 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json; charset=UTF-8"
+  },
+  "body": {
+    "errno": 0,
+    "info": [
+      {
+        "errno": 0,
+        "path": "/rclone-probe/del.bin"
+      }
+    ],
+    "request_id": 1000000000000000001
+  }
+}

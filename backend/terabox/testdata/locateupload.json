@@ -1,0 +1,17 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "text/plain; charset=utf-8"
+  },
+  "body": {
+    "client_ip": "192.0.2.1",
+    "server": [
+      "c-jp.terabox.com",
+      "c1-jp.terabox.com",
+      "c2-jp.terabox.com"
+    ],
+    "host": "c-jp.terabox.com",
+    "expire": 600,
+    "request_id": 1000000000000000001
+  }
+}

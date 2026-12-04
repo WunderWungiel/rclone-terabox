@@ -1,0 +1,19 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json; charset=UTF-8"
+  },
+  "body": {
+    "errno": 0,
+    "request_id": 1000000000000000001,
+    "task_errno": 0,
+    "status": "success",
+    "list": [
+      {
+        "from": "/rclone-probe/copysrc.bin",
+        "to": "/rclone-probe/copydst.bin"
+      }
+    ],
+    "total": 1
+  }
+}

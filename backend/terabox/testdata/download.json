@@ -1,0 +1,20 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json; charset=UTF-8"
+  },
+  "body": {
+    "errno": 0,
+    "request_id": 1000000000000000001,
+    "dlink": [
+      {
+        "fs_id": "311531883534404",
+        "dlink": "https://d.example.test/file/DLINK?fid=1&sign=SIGN&expires=8h"
+      }
+    ],
+    "file_info": {
+      "size": 20971520,
+      "filename": "s20m.bin"
+    }
+  }
+}

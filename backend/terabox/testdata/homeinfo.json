@@ -1,0 +1,25 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json; charset=UTF-8"
+  },
+  "body": {
+    "errno": 0,
+    "request_id": 1000000000000000001,
+    "errmsg": "",
+    "data": {
+      "username": "USER90931FA8",
+      "uk": 1000000001,
+      "user_country": "PL",
+      "flag": 1,
+      "task_key": "079b1810844b4517814955c7681bc023c8dae8b5",
+      "task_time": 1796370478,
+      "loginstate": 1,
+      "upload": 0,
+      "sign1": "0123456789abcdef0123456789abcdef01234567",
+      "timestamp": 1796370478,
+      "sign2": "SIGN2",
+      "sign3": "d76e889b6aafd3087ac3bd56f4d4053a"
+    }
+  }
+}

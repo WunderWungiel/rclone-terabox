@@ -1,0 +1,24 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json; charset=UTF-8"
+  },
+  "body": {
+    "category": 6,
+    "ctime": 1796370397,
+    "errmsg": "",
+    "errno": 0,
+    "file_key": "",
+    "from_type": 0,
+    "fs_id": 816881259519896,
+    "isdir": 1,
+    "md5": "",
+    "mtime": 1796370397,
+    "name": "/rclone-probe",
+    "newno": "",
+    "path": "/rclone-probe",
+    "request_id": 1000000000000000001,
+    "server_time": 1796370397,
+    "size": 0
+  }
+}
