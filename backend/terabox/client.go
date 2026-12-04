@@ -315,6 +315,11 @@ func decodeAnswer(resp *http.Response, out any) error {
 		return fmt.Errorf("terabox: answer is not JSON (HTTP %d, %d bytes): %w", resp.StatusCode, len(body), err)
 	}
 	if code := env.Code(); code != 0 {
+		// errno 12 (batch failed) carries the per-item reasons
+		// (info[].errno) in the body: decode them for the caller.
+		if code == 12 && out != nil {
+			_ = json.Unmarshal(body, out)
+		}
 		return &api.Error{Errno: code, Status: resp.StatusCode, Message: env.ErrMsg, Header: resp.Header}
 	}
 	if out != nil {

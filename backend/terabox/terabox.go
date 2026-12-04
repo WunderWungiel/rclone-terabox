@@ -7,13 +7,18 @@ package terabox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"path"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/WunderWungiel/rclone-terabox/backend/terabox/api"
 	"github.com/rclone/rclone/backend/overview"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config"
@@ -21,6 +26,7 @@ import (
 	"github.com/rclone/rclone/fs/config/configstruct"
 	"github.com/rclone/rclone/fs/hash"
 	"github.com/rclone/rclone/lib/encoder"
+	"github.com/rclone/rclone/lib/rest"
 )
 
 const (
@@ -155,13 +161,18 @@ func parseOptions(m configmap.Mapper) (*Options, error) {
 
 // NewFs constructs an Fs from the path, container:path
 func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, error) {
-	return newFs(ctx, name, root, m, nil)
+	f, err := newFs(ctx, name, root, m, nil)
+	if f == nil {
+		return nil, err
+	}
+	return f, err
 }
 
 // newFs is NewFs with an optional HTTP client (for tests).
 //
 // It logs in if there is no stored cookie, then checks the session with
 // /api/check/login, so a dead session fails here and not mid-transfer.
+// If root is a file it returns the Fs of its parent and fs.ErrorIsFile.
 func newFs(ctx context.Context, name, root string, m configmap.Mapper, client *http.Client) (*Fs, error) {
 	opt, err := parseOptions(m)
 	if err != nil {
@@ -172,7 +183,10 @@ func newFs(ctx context.Context, name, root string, m configmap.Mapper, client *h
 		f.setHTTPClient(client)
 	}
 	f.root = strings.Trim(root, "/")
-	f.features = (&fs.Features{}).Fill(ctx, f)
+	f.features = (&fs.Features{
+		CanHaveEmptyDirectories: true,
+		CaseInsensitive:         true, // D8
+	}).Fill(ctx, f)
 	f.recoverAuth = f.reauth
 	if f.currentCookie() == "" {
 		if opt.Email == "" || opt.Password == "" {
@@ -188,6 +202,19 @@ func newFs(ctx context.Context, name, root string, m configmap.Mapper, client *h
 	if err := f.checkLogin(ctx); err != nil {
 		return nil, err
 	}
+	if f.root != "" {
+		it, err := f.stat(ctx, "", false)
+		switch {
+		case err == nil && it.Isdir == 0:
+			f.root = path.Dir(f.root)
+			if f.root == "." {
+				f.root = ""
+			}
+			return f, fs.ErrorIsFile
+		case err != nil && !errors.Is(err, fs.ErrorObjectNotFound):
+			return nil, err
+		}
+	}
 	return f, nil
 }
 
@@ -200,20 +227,128 @@ func (f *Fs) Root() string { return f.root }
 // Features returns the optional features of this Fs
 func (f *Fs) Features() *fs.Features { return f.features }
 
-// Precision of the ModTimes in this Fs
-func (f *Fs) Precision() time.Duration { return fs.ModTimeNotSupported }
+// Precision of the ModTimes in this Fs: local_mtime has seconds (D4).
+func (f *Fs) Precision() time.Duration { return time.Second }
 
-// Hashes returns the supported hash sets.
-func (f *Fs) Hashes() hash.Set { return hash.Set(hash.None) }
+// Hashes returns the supported hash sets (D3).
+func (f *Fs) Hashes() hash.Set { return hash.NewHashSet(hash.MD5, TeraboxHash) }
+
+// absPath returns the Terabox path of remote (relative to the root).
+func (f *Fs) absPath(remote string) string {
+	return api.Path(f.opt.Enc.FromStandardPath(path.Join(f.root, remote)))
+}
+
+// stat returns the item at remote, with a download link if dlink.
+// A missing item gives fs.ErrorObjectNotFound.
+func (f *Fs) stat(ctx context.Context, remote string, dlink bool) (*api.Item, error) {
+	target, err := json.Marshal([]string{f.absPath(remote)})
+	if err != nil {
+		return nil, err
+	}
+	d := "0"
+	if dlink {
+		d = "1"
+	}
+	opts := rest.Opts{
+		Method:     http.MethodGet,
+		Path:       "/api/filemetas",
+		Parameters: url.Values{"target": {string(target)}, "dlink": {d}},
+	}
+	var r api.ResponseItemInfo
+	_, err = f.call(ctx, &opts, false, &r)
+	if len(r.List) == 1 && r.List[0].Errno == errnoNotFound {
+		return nil, fs.ErrorObjectNotFound
+	}
+	if err != nil {
+		if isErrno(err, errnoNotFound) {
+			return nil, fs.ErrorObjectNotFound
+		}
+		return nil, err
+	}
+	if len(r.List) != 1 {
+		return nil, fmt.Errorf("terabox: filemetas answered %d items for one path", len(r.List))
+	}
+	return &r.List[0].Item, nil
+}
+
+// listPageSize is the number of items asked for per /api/list page.
+const listPageSize = 1000
+
+// listAll calls fn for every item in dir (relative to the root) until
+// fn returns true. A missing dir gives fs.ErrorDirNotFound.
+func (f *Fs) listAll(ctx context.Context, dir string, fn func(*api.Item) bool) error {
+	for page := 1; ; page++ {
+		opts := rest.Opts{
+			Method: http.MethodGet,
+			Path:   "/api/list",
+			Parameters: url.Values{
+				"dir":  {f.absPath(dir)},
+				"page": {strconv.Itoa(page)},
+				"num":  {strconv.Itoa(listPageSize)},
+			},
+		}
+		var r api.ResponseList
+		if _, err := f.call(ctx, &opts, false, &r); err != nil {
+			if isErrno(err, errnoNotFound) {
+				return fs.ErrorDirNotFound
+			}
+			return err
+		}
+		for _, it := range r.List {
+			if fn(it) {
+				return nil
+			}
+		}
+		if len(r.List) < listPageSize {
+			return nil
+		}
+	}
+}
 
 // List the objects and directories in dir into entries.
-func (f *Fs) List(ctx context.Context, dir string) (fs.DirEntries, error) {
-	return nil, errNotImplemented
+func (f *Fs) List(ctx context.Context, dir string) (entries fs.DirEntries, err error) {
+	err = f.listAll(ctx, dir, func(it *api.Item) bool {
+		remote := path.Join(dir, f.opt.Enc.ToStandardName(it.Name))
+		if it.Isdir != 0 {
+			d := fs.NewDir(remote, itemModTime(it)).SetID(strconv.FormatUint(it.ID, 10))
+			entries = append(entries, d)
+		} else {
+			entries = append(entries, f.itemToObject(remote, it))
+		}
+		return false
+	})
+	if err != nil {
+		return nil, err
+	}
+	return entries, nil
 }
 
 // NewObject finds the Object at remote.
 func (f *Fs) NewObject(ctx context.Context, remote string) (fs.Object, error) {
-	return nil, errNotImplemented
+	it, err := f.stat(ctx, remote, false)
+	if err != nil {
+		return nil, err
+	}
+	if it.Isdir != 0 {
+		return nil, fs.ErrorIsDir
+	}
+	return f.itemToObject(remote, it), nil
+}
+
+// About gets quota information. Free is total - used: Terabox's own
+// free figure is the permanent base quota only (see docs/terabox.md).
+func (f *Fs) About(ctx context.Context) (*fs.Usage, error) {
+	opts := rest.Opts{
+		Method:     http.MethodGet,
+		Path:       "/api/quota",
+		Parameters: url.Values{"checkexpire": {"1"}, "checkfree": {"1"}},
+	}
+	var q api.ResponseQuota
+	if _, err := f.call(ctx, &opts, false, &q); err != nil {
+		return nil, err
+	}
+	free := max(q.Total-q.Used, 0)
+	return &fs.Usage{Total: fs.NewUsageValue(q.Total), Used: fs.NewUsageValue(q.Used), Free: fs.NewUsageValue(free)}, nil
 }
 
 // Put uploads the object.
@@ -227,5 +362,17 @@ func (f *Fs) Mkdir(ctx context.Context, dir string) error { return errNotImpleme
 // Rmdir removes the directory.
 func (f *Fs) Rmdir(ctx context.Context, dir string) error { return errNotImplemented }
 
+// errnoNotFound is the errno of a missing path.
+const errnoNotFound = -9
+
+// isErrno reports whether err is an API error with errno code.
+func isErrno(err error, code int) bool {
+	var apiErr *api.Error
+	return errors.As(err, &apiErr) && apiErr.Errno == code
+}
+
 // Check the interfaces are satisfied
-var _ fs.Fs = (*Fs)(nil)
+var (
+	_ fs.Fs      = (*Fs)(nil)
+	_ fs.Abouter = (*Fs)(nil)
+)

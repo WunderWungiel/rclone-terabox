@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -80,6 +81,9 @@ type fakeTerabox struct {
 	prefixSent   bool
 	// setCookie is sent as Set-Cookie on every API answer.
 	setCookie string
+
+	// quota, if set, is the /api/quota answer instead of the fixture.
+	quota map[string]any
 
 	// passport (login) state
 	loginCalls    int
@@ -226,7 +230,13 @@ func (ft *fakeTerabox) serve(w http.ResponseWriter, r *http.Request) {
 	case "/api/list":
 		ft.serveList(w, r)
 	case "/api/quota":
-		ft.reply(w, fixtureBody(ft.t, "quota"))
+		if ft.quota != nil {
+			ft.reply(w, ft.quota)
+		} else {
+			ft.reply(w, fixtureBody(ft.t, "quota"))
+		}
+	case "/api/filemetas":
+		ft.serveFilemetas(w, r)
 	case "/api/home/info":
 		ft.reply(w, fixtureBody(ft.t, "homeinfo"))
 	case "/rest/2.0/membership/proxy/user":
@@ -248,8 +258,58 @@ func (ft *fakeTerabox) item(p string, it *fakeItem) map[string]any {
 	return map[string]any{
 		"fs_id": it.id, "path": p, "server_filename": path.Base(p), "isdir": isdir,
 		"size": len(it.data), "local_mtime": it.mtime, "server_mtime": it.mtime,
-		"md5": md5hex(it.data),
+		"md5": teraboxMD5(it.data),
 	}
+}
+
+// md5Of is the md5 the fake reports for the file at p.
+func (ft *fakeTerabox) md5Of(p string) string {
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
+	return teraboxMD5(ft.tree[p].data)
+}
+
+// teraboxMD5 is the md5 Terabox reports (D3): the content MD5 up to
+// 4 MiB, above that the MD5 of the JSON list of 4 MiB block MD5s.
+func teraboxMD5(b []byte) string {
+	const block = 4 << 20
+	if len(b) <= block {
+		return md5hex(b)
+	}
+	var blocks []string
+	for len(b) > 0 {
+		n := min(len(b), block)
+		blocks = append(blocks, md5hex(b[:n]))
+		b = b[n:]
+	}
+	j, _ := json.Marshal(blocks)
+	return md5hex(j)
+}
+
+// serveFilemetas answers /api/filemetas: errno 12 with info[].errno -9
+// for a missing path, as observed.
+func (ft *fakeTerabox) serveFilemetas(w http.ResponseWriter, r *http.Request) {
+	var targets []string
+	if err := json.Unmarshal([]byte(r.Form.Get("target")), &targets); err != nil {
+		ft.reply(w, errnoBody(2))
+		return
+	}
+	ft.mu.Lock()
+	errno := 0
+	info := []map[string]any{}
+	for _, p := range targets {
+		it, ok := ft.tree[p]
+		if !ok {
+			errno = 12
+			info = append(info, map[string]any{"errno": -9})
+			continue
+		}
+		m := ft.item(p, it)
+		m["errno"] = 0
+		info = append(info, m)
+	}
+	ft.mu.Unlock()
+	ft.reply(w, map[string]any{"errno": errno, "info": info})
 }
 
 func (ft *fakeTerabox) serveList(w http.ResponseWriter, r *http.Request) {
@@ -268,6 +328,16 @@ func (ft *fakeTerabox) serveList(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sort.Strings(names)
+	page, _ := strconv.Atoi(r.Form.Get("page"))
+	num, _ := strconv.Atoi(r.Form.Get("num"))
+	if page < 1 {
+		page = 1
+	}
+	if num < 1 || num > 1000 {
+		num = 1000
+	}
+	start := min((page-1)*num, len(names))
+	names = names[start:min(start+num, len(names))]
 	list := []map[string]any{}
 	for _, p := range names {
 		list = append(list, ft.item(p, ft.tree[p]))
