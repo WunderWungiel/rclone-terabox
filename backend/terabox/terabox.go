@@ -351,9 +351,20 @@ func (f *Fs) About(ctx context.Context) (*fs.Usage, error) {
 	return &fs.Usage{Total: fs.NewUsageValue(q.Total), Used: fs.NewUsageValue(q.Used), Free: fs.NewUsageValue(free)}, nil
 }
 
-// Put uploads the object.
+// Put uploads the object, replacing an existing one.
 func (f *Fs) Put(ctx context.Context, in io.Reader, src fs.ObjectInfo, options ...fs.OpenOption) (fs.Object, error) {
-	return nil, errNotImplemented
+	if src.Size() < 0 {
+		return nil, errUnknownSize
+	}
+	existing, err := f.NewObject(ctx, src.Remote())
+	switch {
+	case err == nil:
+		return existing, existing.Update(ctx, in, src, options...)
+	case !errors.Is(err, fs.ErrorObjectNotFound):
+		return nil, err
+	}
+	o := &Object{fs: f, remote: src.Remote()}
+	return o, o.upload(ctx, in, src, 0)
 }
 
 // Mkdir makes the directory.

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -95,6 +96,18 @@ type fakeTerabox struct {
 	metasNoDlink bool
 	queries      map[string]url.Values // last query per endpoint
 
+	// upload state
+	vip         bool
+	uploads     map[string]map[int][]byte // uploadid -> partseq -> chunk
+	chunkPosts  map[int]int               // partseq -> POSTs
+	chunkFail   map[int]int               // partseq -> 500s left (-1 = always)
+	chunkBadMD5 map[int]int               // partseq -> wrong md5 answers left
+	badCreateMD5 bool
+	onChunk     func(partseq int)
+	chunkDelay  time.Duration
+	inFlight    int
+	maxInFlight int
+
 	// quota, if set, is the /api/quota answer instead of the fixture.
 	quota map[string]any
 
@@ -117,6 +130,10 @@ func newFake(t testing.TB) *fakeTerabox {
 		failHTTP:    map[string][]int{},
 		alwaysErrno: map[string]int{},
 		queries:     map[string]url.Values{},
+		uploads:     map[string]map[int][]byte{},
+		chunkPosts:  map[int]int{},
+		chunkFail:   map[int]int{},
+		chunkBadMD5: map[int]int{},
 	}
 	ft.srv = httptest.NewServer(http.HandlerFunc(ft.serve))
 	t.Cleanup(ft.srv.Close)
@@ -179,6 +196,9 @@ func errnoBody(code int) map[string]any {
 var tokenEndpoints = map[string]int{"/api/filemanager": 450016, "/api/precreate": 4000023}
 
 func (ft *fakeTerabox) serve(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+		_ = r.ParseMultipartForm(64 << 20)
+	}
 	_ = r.ParseForm()
 	p := r.URL.Path
 	ft.mu.Lock()
@@ -262,10 +282,21 @@ func (ft *fakeTerabox) serve(w http.ResponseWriter, r *http.Request) {
 	case "/api/home/info":
 		ft.reply(w, fixtureBody(ft.t, "homeinfo"))
 	case "/rest/2.0/membership/proxy/user":
-		ft.reply(w, fixtureBody(ft.t, "membership"))
+		vip := 0
+		if ft.vip {
+			vip = 1
+		}
+		ft.reply(w, map[string]any{"errno": 0, "data": map[string]any{"member_info": map[string]any{"is_vip": vip}}})
 	case "/rest/2.0/pcs/file":
-		ft.reply(w, fixtureBody(ft.t, "locateupload"))
-	case "/api/filemanager", "/api/precreate":
+		_, port, _ := net.SplitHostPort(ft.srv.Listener.Addr().String())
+		ft.reply(w, map[string]any{"host": "up.terabox.test:" + port, "expire": 600})
+	case "/rest/2.0/pcs/superfile2":
+		ft.serveChunk(w, r)
+	case "/api/create":
+		ft.serveCreate(w, r)
+	case "/api/precreate":
+		ft.servePrecreate(w, r)
+	case "/api/filemanager":
 		ft.reply(w, errnoBody(0))
 	default:
 		http.NotFound(w, r)
@@ -454,4 +485,142 @@ func (ft *fakeTerabox) serveDlink(w http.ResponseWriter, r *http.Request) {
 		r.Header.Del("Range")
 	}
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
+}
+
+// file returns the content at p (nil if missing).
+func (ft *fakeTerabox) file(p string) []byte {
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
+	if it, ok := ft.tree[p]; ok {
+		return it.data
+	}
+	return nil
+}
+
+func (ft *fakeTerabox) servePrecreate(w http.ResponseWriter, r *http.Request) {
+	size, _ := strconv.ParseInt(r.PostForm.Get("size"), 10, 64)
+	limit := int64(4 << 30)
+	ft.mu.Lock()
+	if ft.vip {
+		limit = 128 << 30
+	}
+	if size > limit {
+		ft.mu.Unlock()
+		ft.reply(w, fixtureBody(ft.t, "precreate_toobig"))
+		return
+	}
+	ft.nextID++
+	id := fmt.Sprintf("N1-%d", ft.nextID)
+	ft.uploads[id] = map[int][]byte{}
+	ft.mu.Unlock()
+	ft.reply(w, map[string]any{"errno": 0, "uploadid": id, "return_type": 1, "path": r.PostForm.Get("path"), "block_list": []int{0}})
+}
+
+func (ft *fakeTerabox) serveChunk(w http.ResponseWriter, r *http.Request) {
+	seq, _ := strconv.Atoi(r.Form.Get("partseq"))
+	ft.mu.Lock()
+	ft.chunkPosts[seq]++
+	ft.inFlight++
+	ft.maxInFlight = max(ft.maxInFlight, ft.inFlight)
+	delay, hook := ft.chunkDelay, ft.onChunk
+	ft.mu.Unlock()
+	defer func() {
+		ft.mu.Lock()
+		ft.inFlight--
+		ft.mu.Unlock()
+	}()
+	if delay > 0 {
+		time.Sleep(delay)
+	}
+	ft.mu.Lock()
+	if n := ft.chunkFail[seq]; n != 0 {
+		if n > 0 {
+			ft.chunkFail[seq]--
+		}
+		ft.mu.Unlock()
+		http.Error(w, "fake failure", http.StatusInternalServerError)
+		return
+	}
+	ft.mu.Unlock()
+	if r.MultipartForm == nil || len(r.MultipartForm.File["file"]) != 1 {
+		ft.reply(w, errnoBody(2))
+		return
+	}
+	fh, err := r.MultipartForm.File["file"][0].Open()
+	if err != nil {
+		ft.reply(w, errnoBody(2))
+		return
+	}
+	data, _ := io.ReadAll(fh)
+	_ = fh.Close()
+	sum := md5hex(data)
+	ft.mu.Lock()
+	up, ok := ft.uploads[r.Form.Get("uploadid")]
+	if !ok {
+		ft.mu.Unlock()
+		ft.reply(w, errnoBody(2))
+		return
+	}
+	up[seq] = data
+	if ft.chunkBadMD5[seq] > 0 {
+		ft.chunkBadMD5[seq]--
+		sum = "00000000000000000000000000000000"
+	}
+	ft.mu.Unlock()
+	if hook != nil {
+		hook(seq)
+	}
+	w.Header().Set("Content-Type", "text/html;charset=utf8")
+	_ = json.NewEncoder(w).Encode(map[string]any{"md5": sum, "request_id": 1})
+}
+
+// serveCreate assembles an upload (isdir=0) or makes a directory.
+func (ft *fakeTerabox) serveCreate(w http.ResponseWriter, r *http.Request) {
+	p := r.PostForm.Get("path")
+	rtype := r.Form.Get("rtype")
+	if rtype == "" {
+		rtype = r.PostForm.Get("rtype")
+	}
+	isdir := r.Form.Get("isdir") == "1" || r.PostForm.Get("isdir") == "1"
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
+	if old, exists := ft.tree[p]; exists && (rtype != "3" || old.isDir || isdir) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(fixtureBody(ft.t, "create_exists"))
+		return
+	}
+	if isdir {
+		ft.mkdirAllLocked(p)
+		_ = json.NewEncoder(w).Encode(map[string]any{"errno": 0, "fs_id": ft.tree[p].id, "path": p, "isdir": 1})
+		return
+	}
+	var blocks []string
+	if err := json.Unmarshal([]byte(r.PostForm.Get("block_list")), &blocks); err != nil || len(blocks) == 0 {
+		_ = json.NewEncoder(w).Encode(errnoBody(2))
+		return
+	}
+	up := ft.uploads[r.PostForm.Get("uploadid")]
+	var data []byte
+	for i, b := range blocks {
+		chunk := up[i]
+		if md5hex(chunk) != b {
+			_ = json.NewEncoder(w).Encode(errnoBody(31363)) // block missing / mismatch
+			return
+		}
+		data = append(data, chunk...)
+	}
+	size, _ := strconv.Atoi(r.PostForm.Get("size"))
+	if size != len(data) {
+		_ = json.NewEncoder(w).Encode(errnoBody(31363))
+		return
+	}
+	mtime, _ := strconv.ParseInt(r.PostForm.Get("local_mtime"), 10, 64)
+	ft.mkdirAllLocked(path.Dir(p))
+	ft.nextID++
+	ft.tree[p] = &fakeItem{id: ft.nextID, data: data, mtime: mtime}
+	sum := teraboxMD5(data)
+	if ft.badCreateMD5 {
+		sum = md5hex([]byte("wrong"))
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"errno": 0, "fs_id": ft.nextID, "path": p, "md5": sum, "size": 0, "isdir": 0})
 }

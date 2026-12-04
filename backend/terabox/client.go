@@ -68,6 +68,11 @@ type Fs struct {
 
 	features *fs.Features
 
+	// uploadMu guards premium and uploadRoot, each asked for once.
+	uploadMu   sync.Mutex
+	premium    *bool
+	uploadRoot string
+
 	// recoverAuth is called once per call when the cookie is rejected,
 	// with the cookie that was rejected. If it returns nil the call is
 	// retried once.
@@ -202,6 +207,13 @@ func (f *Fs) badCookieError(cause error) error {
 // cookie (recoverAuth). A rejected cookie that can't be recovered is a
 // fatal error.
 func (f *Fs) call(ctx context.Context, opts *rest.Opts, needToken bool, out any) (*http.Response, error) {
+	return f.callCheck(ctx, opts, needToken, out, nil)
+}
+
+// callCheck is call with a check of the decoded answer: if check
+// returns an error the attempt is retried like a transient failure
+// (bounded by --low-level-retries).
+func (f *Fs) callCheck(ctx context.Context, opts *rest.Opts, needToken bool, out any, check func() error) (*http.Response, error) {
 	if needToken {
 		if err := f.ensureToken(ctx); err != nil {
 			return nil, err
@@ -210,7 +222,7 @@ func (f *Fs) call(ctx context.Context, opts *rest.Opts, needToken bool, out any)
 	var tokenRefreshed, baseSwitched, authRecovered bool
 	for {
 		usedCookie, usedToken := f.currentCookie(), f.currentToken()
-		resp, err := f.callOnce(ctx, opts, out)
+		resp, err := f.callOnce(ctx, opts, out, check)
 		var apiErr *api.Error
 		if !errors.As(err, &apiErr) {
 			return resp, err
@@ -246,7 +258,7 @@ func (f *Fs) call(ctx context.Context, opts *rest.Opts, needToken bool, out any)
 }
 
 // callOnce runs one request through the pacer.
-func (f *Fs) callOnce(ctx context.Context, opts *rest.Opts, out any) (*http.Response, error) {
+func (f *Fs) callOnce(ctx context.Context, opts *rest.Opts, out any, check func() error) (*http.Response, error) {
 	var resp *http.Response
 	err := f.pacer.Call(func() (bool, error) {
 		f.mu.RLock()
@@ -280,6 +292,11 @@ func (f *Fs) callOnce(ctx context.Context, opts *rest.Opts, out any) (*http.Resp
 		resp, err = f.srv.Call(ctx, &o)
 		if err == nil {
 			err = decodeAnswer(resp, out)
+		}
+		if err == nil && check != nil {
+			if err = check(); err != nil {
+				return ctx.Err() == nil, err
+			}
 		}
 		return shouldRetry(ctx, resp, err)
 	})

@@ -229,9 +229,21 @@ func (f *Fs) fetch(ctx context.Context, link string, options []fs.OpenOption) (*
 	return resp, err
 }
 
-// Update replaces the object's content.
+// Update replaces the object's content in place (rtype 3, D6).
 func (o *Object) Update(ctx context.Context, in io.Reader, src fs.ObjectInfo, options ...fs.OpenOption) error {
-	return errNotImplemented
+	return o.upload(ctx, in, src, 3)
+}
+
+// upload uploads src's content to o with rtype and updates o from it.
+func (o *Object) upload(ctx context.Context, in io.Reader, src fs.ObjectInfo, rtype int) error {
+	it, err := o.fs.upload(ctx, o.remote, in, src.Size(), src.ModTime(ctx), rtype)
+	if err != nil {
+		return err
+	}
+	o.mu.Lock()
+	o.id, o.size, o.modTime, o.md5, o.dlink = it.ID, it.Size, itemModTime(it), it.MD5, ""
+	o.mu.Unlock()
+	return nil
 }
 
 // Remove deletes the object.
