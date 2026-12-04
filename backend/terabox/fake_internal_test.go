@@ -1,6 +1,7 @@
 package terabox
 
 import (
+	"bytes"
 	"context"
 	"crypto/md5"
 	"encoding/hex"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/rclone/rclone/fs/config/configmap"
 	"github.com/stretchr/testify/require"
@@ -82,6 +84,17 @@ type fakeTerabox struct {
 	// setCookie is sent as Set-Cookie on every API answer.
 	setCookie string
 
+	// download state: dlinkHits counts GETs on the download host,
+	// lastRange is the Range header of the last one, dlinkFail answers
+	// that many of them with 403, ignoreRange serves whole files, and
+	// metasNoDlink leaves the dlink out of filemetas.
+	dlinkHits    int
+	lastRange    string
+	dlinkFail    int
+	ignoreRange  bool
+	metasNoDlink bool
+	queries      map[string]url.Values // last query per endpoint
+
 	// quota, if set, is the /api/quota answer instead of the fixture.
 	quota map[string]any
 
@@ -103,6 +116,7 @@ func newFake(t testing.TB) *fakeTerabox {
 		failNext:    map[string][]int{},
 		failHTTP:    map[string][]int{},
 		alwaysErrno: map[string]int{},
+		queries:     map[string]url.Values{},
 	}
 	ft.srv = httptest.NewServer(http.HandlerFunc(ft.serve))
 	t.Cleanup(ft.srv.Close)
@@ -171,6 +185,12 @@ func (ft *fakeTerabox) serve(w http.ResponseWriter, r *http.Request) {
 	ft.hits[p]++
 	ft.hosts = append(ft.hosts, r.Host)
 	ft.forms[p] = r.PostForm
+	ft.queries[p] = r.URL.Query()
+	if strings.HasPrefix(p, "/file/") {
+		ft.mu.Unlock()
+		ft.serveDlink(w, r)
+		return
+	}
 	if strings.HasPrefix(p, "/passport/") || strings.HasPrefix(p, "/wap/") {
 		ft.mu.Unlock()
 		if !ft.servePassport(w, r) {
@@ -237,6 +257,8 @@ func (ft *fakeTerabox) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/api/filemetas":
 		ft.serveFilemetas(w, r)
+	case "/api/download":
+		ft.serveDownload(w, r)
 	case "/api/home/info":
 		ft.reply(w, fixtureBody(ft.t, "homeinfo"))
 	case "/rest/2.0/membership/proxy/user":
@@ -306,6 +328,9 @@ func (ft *fakeTerabox) serveFilemetas(w http.ResponseWriter, r *http.Request) {
 		}
 		m := ft.item(p, it)
 		m["errno"] = 0
+		if r.Form.Get("dlink") == "1" && !ft.metasNoDlink {
+			m["dlink"] = ft.dlinkURL(it.id)
+		}
 		info = append(info, m)
 	}
 	ft.mu.Unlock()
@@ -373,4 +398,60 @@ func newTestFs(t testing.TB, ctx context.Context, ft *fakeTerabox, m configmap.S
 func md5hex(b []byte) string {
 	sum := md5.Sum(b)
 	return hex.EncodeToString(sum[:])
+}
+
+// dlinkURL is the download link of the item with id.
+func (ft *fakeTerabox) dlinkURL(id uint64) string {
+	_, port, _ := net.SplitHostPort(ft.srv.Listener.Addr().String())
+	return fmt.Sprintf("http://d.terabox.test:%s/file/%d?sign=SIGN", port, id)
+}
+
+// serveDownload answers /api/download (fidlist=[id]).
+func (ft *fakeTerabox) serveDownload(w http.ResponseWriter, r *http.Request) {
+	var ids []uint64
+	if err := json.Unmarshal([]byte(r.Form.Get("fidlist")), &ids); err != nil || len(ids) != 1 {
+		ft.reply(w, errnoBody(2))
+		return
+	}
+	ft.reply(w, map[string]any{"errno": 0, "dlink": []map[string]any{
+		{"fs_id": strconv.FormatUint(ids[0], 10), "dlink": ft.dlinkURL(ids[0])},
+	}})
+}
+
+// serveDlink serves file content from the download host: it needs the
+// cookie (D7) and honours Range unless ignoreRange.
+func (ft *fakeTerabox) serveDlink(w http.ResponseWriter, r *http.Request) {
+	ft.mu.Lock()
+	ft.dlinkHits++
+	ft.lastRange = r.Header.Get("Range")
+	if ft.dlinkFail > 0 {
+		ft.dlinkFail--
+		ft.mu.Unlock()
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error_code":31045,"error_msg":"expired"}`))
+		return
+	}
+	if c, err := r.Cookie("ndus"); err != nil || c.Value != ft.cookie {
+		ft.mu.Unlock()
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error_code":31045,"error_msg":"user not exists"}`))
+		return
+	}
+	id, _ := strconv.ParseUint(path.Base(r.URL.Path), 10, 64)
+	var data []byte
+	for _, it := range ft.tree {
+		if it.id == id {
+			data = it.data
+		}
+	}
+	ignore := ft.ignoreRange
+	ft.mu.Unlock()
+	if data == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if ignore {
+		r.Header.Del("Range")
+	}
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
 }
