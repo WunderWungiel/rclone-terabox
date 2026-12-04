@@ -47,12 +47,17 @@ func (e *Error) Error() string {
 	}
 	desc := e.Message
 	if desc == "" {
-		desc = errorDescriptions[e.Errno]
-	}
-	if desc == "" {
-		desc = "unknown error"
+		desc = Description(e.Errno)
 	}
 	return fmt.Sprintf("terabox: %s (errno %d)", desc, e.Errno)
+}
+
+// Description returns the known meaning of errno, or "unknown error".
+func Description(errno int) string {
+	if desc := errorDescriptions[errno]; desc != "" {
+		return desc
+	}
+	return "unknown error"
 }
 
 // Error classes, from the probe (docs/terabox.md, D1, D2, D13).

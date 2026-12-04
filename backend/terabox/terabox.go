@@ -269,6 +269,12 @@ func (f *Fs) stat(ctx context.Context, remote string, dlink bool) (*api.Item, er
 	if len(r.List) == 1 && r.List[0].Errno == errnoNotFound {
 		return nil, fs.ErrorObjectNotFound
 	}
+	// errno 12 says only "Some files already exist": the real reason
+	// (e.g. -7, a name Terabox refuses) is the item's errno.
+	if len(r.List) == 1 && r.List[0].Errno != 0 {
+		code := r.List[0].Errno
+		return nil, &api.Error{Errno: code, Message: fmt.Sprintf("%s: %q", api.Description(code), f.absPath(remote))}
+	}
 	if err != nil {
 		if isErrno(err, errnoNotFound) {
 			return nil, fs.ErrorObjectNotFound

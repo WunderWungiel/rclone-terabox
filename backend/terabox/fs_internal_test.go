@@ -233,3 +233,18 @@ func TestDefaultEncoding(t *testing.T) {
 		assert.Equal(t, name, enc.FromStandardName(name), "%q is safe and must not be encoded", name)
 	}
 }
+
+// TestNewObjectInvalidName: filemetas answers errno 12 ("Some files
+// already exist") with info[0].errno -7 for a name Terabox refuses
+// (seen live for emoji). The error must say the name is invalid.
+func TestNewObjectInvalidName(t *testing.T) {
+	ft := newFake(t)
+	f, err := mkRootFs(t, ft, "")
+	require.NoError(t, err)
+	_, err = f.NewObject(context.Background(), "emoji-\U0001F600.txt")
+	require.Error(t, err)
+	assert.True(t, isErrno(err, -7), "got %v", err)
+	assert.Contains(t, err.Error(), "Invalid file name")
+	assert.Contains(t, err.Error(), "emoji-\U0001F600.txt")
+	assert.NotContains(t, err.Error(), "already exist")
+}

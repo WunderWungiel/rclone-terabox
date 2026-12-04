@@ -365,7 +365,8 @@ func teraboxMD5(b []byte) string {
 }
 
 // serveFilemetas answers /api/filemetas: errno 12 with info[].errno -9
-// for a missing path, as observed.
+// for a missing path, and -7 for a name with a 4-byte UTF-8 character,
+// as observed.
 func (ft *fakeTerabox) serveFilemetas(w http.ResponseWriter, r *http.Request) {
 	var targets []string
 	if err := json.Unmarshal([]byte(r.Form.Get("target")), &targets); err != nil {
@@ -376,6 +377,11 @@ func (ft *fakeTerabox) serveFilemetas(w http.ResponseWriter, r *http.Request) {
 	errno := 0
 	info := []map[string]any{}
 	for _, p := range targets {
+		if hasFourByteRune(p) {
+			errno = 12
+			info = append(info, map[string]any{"errno": -7})
+			continue
+		}
 		it, ok := ft.tree[p]
 		if !ok {
 			errno = 12
@@ -806,4 +812,16 @@ func (ft *fakeTerabox) serveTaskQuery(w http.ResponseWriter, r *http.Request) {
 		taskErrno = -30
 	}
 	ft.reply(w, map[string]any{"errno": 0, "status": status, "task_errno": taskErrno, "list": list})
+}
+
+// hasFourByteRune reports whether s has a character outside the Basic
+// Multilingual Plane (4 bytes in UTF-8, e.g. emoji): Terabox refuses
+// those names with errno -7.
+func hasFourByteRune(s string) bool {
+	for _, r := range s {
+		if r > 0xFFFF {
+			return true
+		}
+	}
+	return false
 }
