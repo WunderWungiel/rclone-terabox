@@ -97,16 +97,23 @@ type fakeTerabox struct {
 	queries      map[string]url.Values // last query per endpoint
 
 	// upload state
-	vip         bool
-	uploads     map[string]map[int][]byte // uploadid -> partseq -> chunk
-	chunkPosts  map[int]int               // partseq -> POSTs
-	chunkFail   map[int]int               // partseq -> 500s left (-1 = always)
-	chunkBadMD5 map[int]int               // partseq -> wrong md5 answers left
+	vip          bool
+	uploads      map[string]map[int][]byte // uploadid -> partseq -> chunk
+	chunkPosts   map[int]int               // partseq -> POSTs
+	chunkFail    map[int]int               // partseq -> 500s left (-1 = always)
+	chunkBadMD5  map[int]int               // partseq -> wrong md5 answers left
 	badCreateMD5 bool
-	onChunk     func(partseq int)
-	chunkDelay  time.Duration
-	inFlight    int
-	maxInFlight int
+	onChunk      func(partseq int)
+	chunkDelay   time.Duration
+	inFlight     int
+	maxInFlight  int
+
+	// filemanager state: trash holds deleted ids, taskStatus overrides
+	// the status of async tasks, taskErrorCode fails them.
+	trash         map[uint64]string
+	tasks         map[int64]int // taskid -> error code
+	taskStatus    string
+	taskErrorCode int
 
 	// quota, if set, is the /api/quota answer instead of the fixture.
 	quota map[string]any
@@ -134,6 +141,8 @@ func newFake(t testing.TB) *fakeTerabox {
 		chunkPosts:  map[int]int{},
 		chunkFail:   map[int]int{},
 		chunkBadMD5: map[int]int{},
+		trash:       map[uint64]string{},
+		tasks:       map[int64]int{},
 	}
 	ft.srv = httptest.NewServer(http.HandlerFunc(ft.serve))
 	t.Cleanup(ft.srv.Close)
@@ -297,6 +306,22 @@ func (ft *fakeTerabox) serve(w http.ResponseWriter, r *http.Request) {
 	case "/api/precreate":
 		ft.servePrecreate(w, r)
 	case "/api/filemanager":
+		ft.serveFileManager(w, r)
+	case "/share/taskquery":
+		ft.serveTaskQuery(w, r)
+	case "/api/recycle/delete":
+		var ids []uint64
+		_ = json.Unmarshal([]byte(r.Form.Get("fidlist")), &ids)
+		ft.mu.Lock()
+		for _, id := range ids {
+			delete(ft.trash, id)
+		}
+		ft.mu.Unlock()
+		ft.reply(w, errnoBody(0))
+	case "/api/recycle/clear":
+		ft.mu.Lock()
+		ft.trash = map[uint64]string{}
+		ft.mu.Unlock()
 		ft.reply(w, errnoBody(0))
 	default:
 		http.NotFound(w, r)
@@ -623,4 +648,162 @@ func (ft *fakeTerabox) serveCreate(w http.ResponseWriter, r *http.Request) {
 		sum = md5hex([]byte("wrong"))
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"errno": 0, "fs_id": ft.nextID, "path": p, "md5": sum, "size": 0, "isdir": 0})
+}
+
+// subtree returns p and every path under it. Call with mu held.
+func (ft *fakeTerabox) subtreeLocked(p string) []string {
+	var out []string
+	for q := range ft.tree {
+		if q == p || strings.HasPrefix(q, p+"/") {
+			out = append(out, q)
+		}
+	}
+	return out
+}
+
+// lookupLocked finds p case-insensitively (D8). Call with mu held.
+func (ft *fakeTerabox) lookupLocked(p string) (string, bool) {
+	if _, ok := ft.tree[p]; ok {
+		return p, true
+	}
+	for q := range ft.tree {
+		if strings.EqualFold(q, p) {
+			return q, true
+		}
+	}
+	return "", false
+}
+
+// serveFileManager runs delete, copy, move and rename on the tree.
+// Onto an existing target, ondup=overwrite fails with -8 like
+// ondup=fail (D11).
+func (ft *fakeTerabox) serveFileManager(w http.ResponseWriter, r *http.Request) {
+	opera := r.Form.Get("opera")
+	raw := r.PostForm.Get("filelist")
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
+	type res struct {
+		Errno int    `json:"errno"`
+		Path  string `json:"path"`
+	}
+	var info []res
+	failed := false
+	if opera == "noop" {
+		ft.reply(w, errnoBody(0))
+		return
+	}
+	if opera == "delete" {
+		var paths []string
+		if err := json.Unmarshal([]byte(raw), &paths); err != nil {
+			ft.reply(w, errnoBody(2))
+			return
+		}
+		for _, p := range paths {
+			q, ok := ft.lookupLocked(p)
+			if !ok {
+				info = append(info, res{-9, p})
+				failed = true
+				continue
+			}
+			ft.trash[ft.tree[q].id] = q
+			for _, x := range ft.subtreeLocked(q) {
+				delete(ft.tree, x)
+			}
+			info = append(info, res{0, p})
+		}
+	} else {
+		var items []struct {
+			Path    string `json:"path"`
+			Dest    string `json:"dest"`
+			NewName string `json:"newname"`
+			OnDup   string `json:"ondup"`
+		}
+		if err := json.Unmarshal([]byte(raw), &items); err != nil {
+			ft.reply(w, errnoBody(2))
+			return
+		}
+		for _, it := range items {
+			from, ok := ft.lookupLocked(it.Path)
+			dest := it.Dest
+			if opera == "rename" {
+				dest = path.Dir(it.Path)
+			}
+			to := path.Join(dest, it.NewName)
+			_, exists := ft.lookupLocked(to)
+			parent, pok := ft.tree[dest]
+			code := 0
+			switch {
+			case !ok:
+				code = -9
+			case exists:
+				code = -8
+			case !pok || !parent.isDir:
+				code = -9
+			}
+			if code != 0 {
+				info = append(info, res{code, it.Path})
+				failed = true
+				if opera == "copy" {
+					ft.nextID++
+					ft.tasks[int64(ft.nextID)] = code
+					ft.reply(w, map[string]any{"errno": 0, "info": []any{}, "taskid": ft.nextID})
+					return
+				}
+				continue
+			}
+			for _, x := range ft.subtreeLocked(from) {
+				nx := to + strings.TrimPrefix(x, from)
+				old := ft.tree[x]
+				if opera == "copy" {
+					ft.nextID++
+					ft.tree[nx] = &fakeItem{id: ft.nextID, isDir: old.isDir, data: old.data, mtime: old.mtime}
+				} else {
+					ft.tree[nx] = old
+					delete(ft.tree, x)
+				}
+			}
+			info = append(info, res{0, it.Path})
+		}
+		if opera == "copy" {
+			ft.nextID++
+			ft.tasks[int64(ft.nextID)] = 0
+			ft.reply(w, map[string]any{"errno": 0, "info": []any{}, "taskid": ft.nextID})
+			return
+		}
+	}
+	errno := 0
+	if failed {
+		errno = 12
+	}
+	ft.reply(w, map[string]any{"errno": errno, "info": info})
+}
+
+func (ft *fakeTerabox) serveTaskQuery(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.Form.Get("taskid"), 10, 64)
+	ft.mu.Lock()
+	code, ok := ft.tasks[id]
+	if ft.taskErrorCode != 0 {
+		code = ft.taskErrorCode
+	}
+	status := ft.taskStatus
+	ft.mu.Unlock()
+	if !ok {
+		ft.reply(w, errnoBody(2))
+		return
+	}
+	if status == "" {
+		status = "success"
+		if code != 0 {
+			status = "failed"
+		}
+	}
+	list := []map[string]any{{"from": "x", "to": "y"}}
+	if code != 0 {
+		list[0]["error_code"] = code
+	}
+	taskErrno := 0
+	if code != 0 {
+		taskErrno = -30
+	}
+	ft.reply(w, map[string]any{"errno": 0, "status": status, "task_errno": taskErrno, "list": list})
 }

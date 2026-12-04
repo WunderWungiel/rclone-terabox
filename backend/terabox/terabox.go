@@ -122,6 +122,11 @@ cookie here.`,
 			Default:  defaultUploadConcurrency,
 			Advanced: true,
 		}, {
+			Name:     "hard_delete",
+			Help:     "Delete files permanently instead of moving them to the trash.\n\nOnly the deleted items are removed from the trash; the rest of it is\nleft alone (rclone cleanup empties it).",
+			Default:  false,
+			Advanced: true,
+		}, {
 			Name:     config.ConfigEncoding,
 			Help:     config.ConfigEncodingHelp,
 			Advanced: true,
@@ -139,11 +144,9 @@ type Options struct {
 	BaseURL           string               `config:"base_url"`
 	UserAgent         string               `config:"user_agent"`
 	UploadConcurrency int                  `config:"upload_concurrency"`
+	HardDelete        bool                 `config:"hard_delete"`
 	Enc               encoder.MultiEncoder `config:"encoding"`
 }
-
-// errNotImplemented is returned by operations later tasks implement.
-var errNotImplemented = errors.New("terabox: not implemented yet")
 
 // parseOptions reads the options from m over their defaults.
 func parseOptions(m configmap.Mapper) (*Options, error) {
@@ -366,12 +369,6 @@ func (f *Fs) Put(ctx context.Context, in io.Reader, src fs.ObjectInfo, options .
 	o := &Object{fs: f, remote: src.Remote()}
 	return o, o.upload(ctx, in, src, 0)
 }
-
-// Mkdir makes the directory.
-func (f *Fs) Mkdir(ctx context.Context, dir string) error { return errNotImplemented }
-
-// Rmdir removes the directory.
-func (f *Fs) Rmdir(ctx context.Context, dir string) error { return errNotImplemented }
 
 // errnoNotFound is the errno of a missing path.
 const errnoNotFound = -9

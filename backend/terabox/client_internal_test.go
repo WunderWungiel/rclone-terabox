@@ -32,11 +32,13 @@ func listOpts(dir string) *rest.Opts {
 	return &rest.Opts{Method: http.MethodGet, Path: "/api/list", Parameters: url.Values{"dir": {dir}}}
 }
 
+// renameOpts is a filemanager call the fake answers with errno 0
+// without touching its tree (opera "noop").
 func renameOpts() *rest.Opts {
 	return &rest.Opts{
 		Method:      http.MethodPost,
 		Path:        "/api/filemanager",
-		Parameters:  url.Values{"opera": {"rename"}},
+		Parameters:  url.Values{"opera": {"noop"}},
 		Body:        strings.NewReader(url.Values{"filelist": {`[{"path":"/a","newname":"b"}]`}}.Encode()),
 		ContentType: "application/x-www-form-urlencoded",
 	}

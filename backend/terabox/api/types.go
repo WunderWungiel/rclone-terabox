@@ -55,7 +55,8 @@ type ResponseTask struct {
 	List []struct {
 		ErrorCode int `json:"error_code"`
 	} `json:"list"`
-	Status string `json:"status"` // "running", "failed", "success"
+	Status    string `json:"status"` // "running", "failed", "success"
+	TaskErrno int    `json:"task_errno"`
 }
 
 // ResponseDownload is the answer of /api/download.

@@ -246,9 +246,6 @@ func (o *Object) upload(ctx context.Context, in io.Reader, src fs.ObjectInfo, rt
 	return nil
 }
 
-// Remove deletes the object.
-func (o *Object) Remove(ctx context.Context) error { return errNotImplemented }
-
 // Check the interfaces are satisfied
 var (
 	_ fs.Object = (*Object)(nil)
