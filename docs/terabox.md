@@ -1,8 +1,455 @@
-# Terabox backend
+---
+title: "Terabox"
+description: "Rclone docs for Terabox"
+---
 
-Work in progress. The full reference (set-up, options, limitations, the
-restic recipe) comes with the finished backend. This page holds the API
-notes the backend is built from.
+# Terabox
+
+[Terabox](https://www.terabox.com) is a cloud storage service with 1 TB
+for free accounts. This backend is not part of upstream rclone: build
+the binary from this repository (see [README.md](../README.md)).
+
+It uses the unofficial web API (the one the website and the desktop
+client use), so it is **experimental**: Terabox can change that API
+without notice.
+
+Paths look like `remote:path`, e.g. `remote:Backups/2026`.
+
+## At a glance
+
+| | |
+|---|---|
+| Modification times | yes, 1 s precision (D4) |
+| Hashes | `md5` for files up to 4 MiB, and a `terabox` hash for every file (D3) |
+| Server-side copy, move, rename, directory move | yes |
+| Free space (`rclone about`) | yes |
+| Trash | yes: deletes go to the trash, `hard_delete` skips it, `rclone cleanup` empties it (D9) |
+| Case-sensitive names | no (D8) |
+| Empty files and empty directories | yes (D5) |
+| Max file size | 4 GiB on free accounts, 128 GiB on premium (D12) |
+| Streaming uploads (unknown size) | no: `rcat` fails, `mount` needs `--vfs-cache-mode writes` |
+| Names with emoji (4-byte UTF-8) | no: Terabox refuses them |
+
+Tested against the real service on a free account: the rclone
+integration suite and `test_all` pass, a `mount` smoke test passes, and
+a 50 GiB restic repository went through backups, a full restore, prunes
+and checks (2026-12-04/05, see [restic-trial.md](restic-trial.md)).
+
+## Configuration
+
+```console
+rclone config
+```
+
+Choose `n` (new remote), give it a name, pick type `terabox`, then enter
+the **email** and **password** of your Terabox account. rclone logs in
+straight away and stores the session cookie in the remote's config. The
+password is stored obscured.
+
+```console
+rclone lsd remote:
+rclone ls remote:Backups
+rclone copy /home/source remote:Backups/source
+```
+
+### When the login asks for a CAPTCHA
+
+Terabox sometimes answers a login with a slider CAPTCHA ("verification")
+instead of a session. The backend never tries to solve it. You get an
+error like:
+
+```text
+terabox: cookie rejected: Terabox refused the login (errno 460030 "dragdrop"): it wants a captcha (verification), or it got a wrong email or password. Log in at terabox.com in a browser and run `rclone config update remote cookie <ndus value>`, or run `rclone config reconnect remote:` again later
+```
+
+Terabox gives the same answer for a wrong password and for a CAPTCHA, so
+the message names both (D15). Check the password first. Then:
+
+1. Log in at <https://www.terabox.com> in a browser.
+2. Open the developer tools (F12), then **Application** (Chrome) or
+   **Storage** (Firefox) → **Cookies** → `https://www.terabox.com`.
+3. Copy the value of the cookie named **`ndus`**.
+4. Store it:
+
+   ```console
+   rclone config update remote cookie <ndus value>
+   ```
+
+   The whole `Cookie:` header (`ndus=…; lang=en; …`) works too.
+
+The cookie is valid for about a year (D14). You can also leave email and
+password empty and use only a cookie; the backend then can't log in
+again by itself when the cookie expires.
+
+**Logins are rate-limited by Terabox.** A failed login can put the
+account into "verification" for hours, during which every login,
+even with the right password, asks for a CAPTCHA. That's why the backend
+reuses the stored cookie and logs in at most once every 10 minutes.
+The cookie route above works during that time.
+
+### Signing in again, and Backrest notifications
+
+When Terabox rejects the cookie mid-run, the backend:
+
+1. Re-reads `cookie` from the config. If it changed (you ran
+   `rclone config update`, or another rclone process logged in), it uses
+   the new one. A running `rclone serve restic` picks it up with no
+   restart.
+2. Otherwise, if email and password are set, logs in once (at most once
+   every 10 minutes, shared by all transfers), saves the new cookie in
+   the config and retries.
+3. If that isn't possible (no credentials, a CAPTCHA, a login less than
+   10 minutes ago), it stops with a fatal error that isn't retried:
+
+   ```text
+   terabox: cookie rejected: Terabox needs you to sign in again: run `rclone config reconnect remote:`, or log in at terabox.com in a browser and run `rclone config update remote cookie <ndus value>`
+   ```
+
+If Backrest reports a failed backup with **`terabox: cookie rejected`**,
+the stored session is gone and the automatic login didn't work. Run one
+of the two commands from the message (as the user Backrest runs as, or
+with `docker exec` inside its container). The next backup will work;
+nothing in the repository is lost.
+
+## How it behaves
+
+### Hashes and modification times
+
+Terabox lists each file's MD5, but for files over 4 MiB it is the MD5 of
+the JSON list of the MD5s of each 4 MiB block, not of the content (D3).
+So the backend offers:
+
+- **`md5`**: the real MD5, for files up to 4 MiB. Larger files have no
+  `md5` (empty), so `rclone check` falls back to size for them unless you
+  use `--download`.
+- **`terabox`**: the block-list hash, for every file. rclone can compute
+  it for any file, so `rclone hashsum terabox /local/dir` and
+  `rclone hashsum terabox remote:dir` can be compared, and
+  `rclone hashsum terabox --download remote:dir` checks the stored
+  content against it.
+
+Files uploaded through the website follow the same rule. Files uploaded
+with the desktop app weren't checked.
+
+Modification times are stored at upload (`local_mtime`) and read back
+with 1 s precision (D4). They can't be changed without re-uploading.
+
+### Uploads
+
+Files are uploaded in 4 MiB chunks, `upload_concurrency` (default 4) of
+them at a time per file, so memory use is about 16 MiB per transfer. Each
+chunk's MD5 is checked against the server's answer. The file only
+appears once every chunk is stored: a failed or cancelled upload leaves
+nothing behind.
+
+Replacing a file overwrites it in place (D6). Copying or moving onto an
+existing file deletes the target first (D11).
+
+The size must be known in advance, so uploads of unknown size (`rcat`,
+writes through `mount` without a VFS cache) fail with
+`can't upload files of unknown size`. Use `--vfs-cache-mode writes` (or
+`full`) with `mount` and `serve`.
+
+### Deletes and the trash
+
+Deleted files and folders go to the Terabox trash (D9). The trash
+doesn't count against the quota: after 56 GB of restic packs were deleted
+to the trash, `rclone about` showed 16 MiB used.
+
+- `hard_delete = true` (`--terabox-hard-delete`) removes just the deleted
+  items from the trash too.
+- `rclone cleanup remote:` empties the **whole** trash of the account,
+  including things deleted on the website.
+
+### File names
+
+Names are case-insensitive: `File.txt` and `file.txt` are the same file
+(D8). These characters are replaced by look-alikes from the Unicode
+full-width range (see [encoding](https://rclone.org/overview/#encoding)):
+`\ / : * ? " < > |`, control characters, DEL, invalid UTF-8, a trailing
+space and a trailing `.`, as found by `rclone test info`.
+
+Terabox can't store:
+
+- **emoji** and other characters outside the Basic Multilingual Plane
+  (4 bytes in UTF-8): you get `Invalid file name (errno -7)`.
+- a **trailing no-break space** (U+00A0): Terabox strips it, so the file
+  is stored under a different name.
+- **long names**: a name of 986 ASCII characters was accepted (or 493
+  two-byte, 328 three-byte characters).
+
+### Free space
+
+`rclone about` reports the quota (1 TiB on a free account), the space
+used, and free = total − used. New free accounts get most of that 1 TB
+for a limited time on top of a permanent base; Terabox itself reports
+30 GiB as "free" on such an account. If the bonus expires, the real free
+space drops.
+
+### Regional hosts
+
+Some accounts live on a regional API host. The backend follows Terabox's
+redirect and stores the host in the remote's `base_url`; you don't need
+to set it.
+
+### Limitations
+
+- **Unofficial API**: it can change or be blocked without notice.
+- **No CAPTCHA solving**: a login that asks for one needs the browser
+  cookie (see above).
+- **4 GiB file limit** on free accounts (larger uploads fail with
+  errno 58 before any data is sent).
+- **No streaming uploads**, so no `rcat`, and `mount`/`serve` need a VFS
+  cache for writes.
+- **No emoji in names**, and a trailing no-break space is lost.
+- **`md5` only up to 4 MiB**; use the `terabox` hash or `--download` for
+  larger files.
+- **Deletes go to the trash** unless `hard_delete` is set; `rclone
+  cleanup` empties the whole trash.
+- **About one delete, move, copy or rename per second** per account:
+  Terabox refuses faster ones, so the backend spaces them. Deleting
+  thousands of files takes about a minute per 60 files.
+- No public links, no shared folders, no metadata, no recursive listing
+  in one call (`ListR`).
+
+## Using with restic and Backrest
+
+[restic](https://restic.net) can keep its repository on Terabox through
+`rclone serve restic`, and [Backrest](https://github.com/garethgeorge/backrest),
+a web UI for restic, works the same way. Tested with restic 0.20.0.
+
+### Setup
+
+1. **Point restic at this binary**, since a stock rclone has no
+   `terabox` backend:
+
+   ```console
+   restic -r rclone:remote:restic \
+     -o rclone.program=/path/to/this/rclone \
+     init
+   ```
+
+2. **In Backrest**, set the repository URI to `rclone:remote:restic` and
+   add the flag:
+
+   ```text
+   -o rclone.program=/path/to/this/rclone
+   ```
+
+   The rclone config must be readable **and writable** by the user
+   Backrest runs as: the backend saves the new cookie there after an
+   automatic login. In the Docker image, mount the config directory at
+   `/root/.config/rclone` (not read-only) and mount the binary (built
+   with `CGO_ENABLED=0`).
+
+### Recommendations
+
+- **The trash fills up with old packs.** `restic prune` deletes packs to
+  the Terabox trash. It didn't count against the quota in testing, so
+  emptying it is optional: `rclone cleanup remote:` empties the whole
+  trash of the account. Don't set `hard_delete` for restic: it doubles
+  the API calls of every delete.
+- **Keep the password outside the backup** and use a strong one: anyone
+  who can download the repository can try passwords offline.
+- **Keep the stored cookie.** Don't delete the `cookie` line from the
+  config: every new login risks a CAPTCHA.
+- **Mind the 1 TB.** restic needs room for prune to repack; keep some
+  margin, and remember the free-account bonus may expire.
+
+### Expected speed
+
+On a free account, measured with a 50 GiB repository (see
+[restic-trial.md](restic-trial.md)):
+
+| | speed | 300 GB would take |
+|---|---:|---:|
+| first backup | 4.1 MiB/s | ≈ 19.5 h |
+| restore | 1.8 MiB/s | ≈ 45 h |
+| `check` of 50 GiB (≈ 3 200 packs) | 46 s | |
+| `check --read-data-subset=10%` of 50 GiB | 48 min | |
+
+Downloads are slower than uploads: Terabox throttles free accounts. Later
+backups only upload changed data. `prune` re-uploads the packs it
+repacks at upload speed, and deletes about one pack per second.
+
+## Options
+
+### Standard options
+
+Here are the Standard options specific to terabox (Terabox).
+
+#### --terabox-email
+
+Terabox account email.
+
+Used to log in, and to log in again automatically when the session expires.
+Leave empty to use only a browser cookie (see cookie).
+
+Properties:
+
+- Config:      email
+- Env Var:     RCLONE_TERABOX_EMAIL
+- Type:        string
+- Required:    false
+
+#### --terabox-password
+
+Terabox account password.
+
+**NB** Input to this must be obscured - see [rclone obscure](/commands/rclone_obscure/).
+
+Properties:
+
+- Config:      password
+- Env Var:     RCLONE_TERABOX_PASSWORD
+- Type:        string
+- Required:    false
+
+### Advanced options
+
+Here are the Advanced options specific to terabox (Terabox).
+
+#### --terabox-cookie
+
+Session cookie.
+
+Set automatically after each login, so you normally leave it alone.
+
+If logging in asks for a CAPTCHA, log in at terabox.com in a browser and
+paste either the whole cookie string or only the value of the ndus
+cookie here.
+
+Properties:
+
+- Config:      cookie
+- Env Var:     RCLONE_TERABOX_COOKIE
+- Type:        string
+- Required:    false
+
+#### --terabox-domain
+
+Terabox web domain to start from.
+
+Don't change it without a reason.
+
+Properties:
+
+- Config:      domain
+- Env Var:     RCLONE_TERABOX_DOMAIN
+- Type:        string
+- Default:     "https://www.terabox.com"
+
+#### --terabox-base-url
+
+Regional API host of the account.
+
+Set automatically when Terabox redirects the account to another host.
+
+Properties:
+
+- Config:      base_url
+- Env Var:     RCLONE_TERABOX_BASE_URL
+- Type:        string
+- Required:    false
+
+#### --terabox-user-agent
+
+User-Agent sent to the Terabox web API.
+
+Properties:
+
+- Config:      user_agent
+- Env Var:     RCLONE_TERABOX_USER_AGENT
+- Type:        string
+- Default:     "terabox;1.42.2.150;PC;PC-Windows;10.0.22631;WindowsTeraBox"
+
+#### --terabox-upload-concurrency
+
+Number of chunks of one file uploaded in parallel.
+
+Memory use is upload_concurrency × 4 MiB per transfer.
+
+Properties:
+
+- Config:      upload_concurrency
+- Env Var:     RCLONE_TERABOX_UPLOAD_CONCURRENCY
+- Type:        int
+- Default:     4
+
+#### --terabox-hard-delete
+
+Delete files permanently instead of moving them to the trash.
+
+Only the deleted items are removed from the trash; the rest of it is
+left alone (rclone cleanup empties it).
+
+Properties:
+
+- Config:      hard_delete
+- Env Var:     RCLONE_TERABOX_HARD_DELETE
+- Type:        bool
+- Default:     false
+
+#### --terabox-encoding
+
+The encoding for the backend.
+
+See the [encoding section in the overview](/overview/#encoding) for more info.
+
+Properties:
+
+- Config:      encoding
+- Env Var:     RCLONE_TERABOX_ENCODING
+- Type:        Encoding
+- Default:     Slash,LtGt,DoubleQuote,Colon,Question,Asterisk,Pipe,BackSlash,CrLf,Del,Ctl,LeftCrLfHtVt,RightSpace,RightPeriod,RightCrLfHtVt,InvalidUtf8,Dot
+
+#### --terabox-description
+
+Description of the remote.
+
+Properties:
+
+- Config:      description
+- Env Var:     RCLONE_TERABOX_DESCRIPTION
+- Type:        string
+- Required:    false
+
+## Development and testing
+
+Unit tests run against a fake server:
+
+```console
+go build ./... && go vet ./... && go test -race ./...
+```
+
+The integration suite needs a **throwaway** account, configured as a
+remote called `TestTerabox`:
+
+```console
+go test ./backend/terabox -remote TestTerabox: -v -timeout 90m
+```
+
+Without `-remote` it is skipped; with a remote that isn't configured it
+fails. The other checks run on 2026-12-04:
+
+```console
+# rclone's test runner (only the backend suite can run out of tree,
+# see fstest/test_all/config.yaml)
+go run github.com/rclone/rclone/fstest/test_all -backends terabox
+
+# which characters need encoding (results in info.json)
+./rclone test info --all --terabox-encoding None --write-json info.json TestTerabox:info-probe
+
+# mount smoke test
+./rclone mount TestTerabox:scratch /tmp/mnt --vfs-cache-mode writes &
+cp ten.bin /tmp/mnt/ && ls -l /tmp/mnt           # size 10485760
+mv /tmp/mnt/ten.bin /tmp/mnt/moved.bin
+cat /tmp/mnt/moved.bin | md5sum                  # matches the source
+rm /tmp/mnt/moved.bin && fusermount -u /tmp/mnt
+```
+
+The restic trial script is [`scripts/restic-trial.sh`](../scripts/restic-trial.sh);
+results are in [restic-trial.md](restic-trial.md).
 
 ## API notes
 
