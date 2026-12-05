@@ -78,6 +78,12 @@ type fakeTerabox struct {
 	// errno 12 with info[0].errno set, before anything else (live:
 	// filemanager delete under load answers info[0].errno 31034).
 	itemErrnoNext map[string][]int
+	// fmMinGap refuses a filemanager call that comes sooner than this
+	// after the previous one, as info[0].errno 31034 (live: about one
+	// delete per second per account); fmLimited counts the refusals.
+	fmMinGap  time.Duration
+	lastFM    time.Time
+	fmLimited int
 	// failHTTP queues HTTP statuses per endpoint.
 	failHTTP map[string][]int
 	// alwaysErrno answers every request to the endpoint with that errno.
@@ -317,6 +323,19 @@ func (ft *fakeTerabox) serve(w http.ResponseWriter, r *http.Request) {
 	case "/api/precreate":
 		ft.servePrecreate(w, r)
 	case "/api/filemanager":
+		ft.mu.Lock()
+		now := time.Now()
+		limited := ft.fmMinGap > 0 && now.Sub(ft.lastFM) < ft.fmMinGap
+		if limited {
+			ft.fmLimited++
+		} else {
+			ft.lastFM = now
+		}
+		ft.mu.Unlock()
+		if limited {
+			ft.reply(w, map[string]any{"errno": 12, "info": []map[string]any{{"errno": 31034, "path": "/x"}}})
+			return
+		}
 		ft.serveFileManager(w, r)
 	case "/share/taskquery":
 		ft.serveTaskQuery(w, r)

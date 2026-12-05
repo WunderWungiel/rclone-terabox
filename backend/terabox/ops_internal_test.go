@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -315,3 +316,44 @@ func TestDeleteItemErrnoNotRetried(t *testing.T) {
 	assert.True(t, isErrno(err, -7), "got %v", err)
 	assert.Equal(t, 1, ft.hit("/api/filemanager"))
 }
+
+// Live (deleting a 3232-file restic repository with 8 checkers):
+// Terabox accepts about one filemanager delete per second per account
+// and refuses the rest with item errno 31034. Calls are spaced so that
+// concurrent deletes aren't refused.
+func TestFileManagerCallsSpaced(t *testing.T) {
+	fastBackoff(t)
+	old := fileManagerInterval
+	fileManagerInterval = 60 * time.Millisecond
+	t.Cleanup(func() { fileManagerInterval = old })
+	ft := newFake(t)
+	ft.fmMinGap = 20 * time.Millisecond
+	const n = 8
+	for i := range n {
+		ft.addFile("/f"+strconv.Itoa(i), []byte("x"))
+	}
+	f := mkUploadFs(t, ft, nil)
+	ctx := context.Background()
+	var objs []fs.Object
+	for i := range n {
+		o, err := f.NewObject(ctx, "f"+strconv.Itoa(i))
+		require.NoError(t, err)
+		objs = append(objs, o)
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i, o := range objs {
+		wg.Go(func() { errs[i] = o.Remove(ctx) })
+	}
+	wg.Wait()
+	for i, err := range errs {
+		assert.NoError(t, err, "remove %d", i)
+	}
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
+	assert.Equal(t, 0, ft.fmLimited, "filemanager calls refused as too frequent")
+}
+
+// The other tests don't model the filemanager rate limit: don't space
+// their calls a second apart.
+func init() { fileManagerInterval = time.Millisecond }

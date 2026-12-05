@@ -40,6 +40,11 @@ const (
 	errnoExists = -8
 )
 
+// fileManagerInterval is the least time between two filemanager calls
+// of one Fs: Terabox accepts about one delete per second per account
+// and refuses the rest with errno 31034 (seen live).
+var fileManagerInterval = time.Second
+
 // fileManager runs a filemanager operation (delete, copy, move,
 // rename) on items and waits for it. For delete only items' Path is
 // used. A failed item gives an *api.Error with that item's errno.
@@ -66,6 +71,9 @@ func (f *Fs) fileManager(ctx context.Context, opera string, items []api.Operatio
 		Parameters:  url.Values{"opera": {opera}, "async": {async}, "onnest": {"fail"}},
 		Body:        strings.NewReader(url.Values{"filelist": {string(fl)}}.Encode()),
 		ContentType: "application/x-www-form-urlencoded",
+	}
+	if err := f.fmLimit.Wait(ctx); err != nil {
+		return err
 	}
 	var r api.ResponseOperational
 	_, err = f.call(ctx, &opts, true, &r)

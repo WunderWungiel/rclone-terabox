@@ -21,6 +21,7 @@ import (
 	"github.com/rclone/rclone/fs/fshttp"
 	"github.com/rclone/rclone/lib/pacer"
 	"github.com/rclone/rclone/lib/rest"
+	"golang.org/x/time/rate"
 )
 
 const (
@@ -52,6 +53,8 @@ type Fs struct {
 	m     configmap.Mapper
 	srv   *rest.Client
 	pacer *fs.Pacer
+	// fmLimit spaces filemanager calls (see fileManagerInterval).
+	fmLimit *rate.Limiter
 
 	// mu guards the session state below.
 	mu      sync.RWMutex
@@ -110,6 +113,7 @@ func newClientFs(ctx context.Context, name string, opt *Options, m configmap.Map
 		baseURL: strings.TrimSuffix(base, "/"),
 		cookie:  api.ParseCookie(opt.Cookie),
 		pacer:   fs.NewPacer(ctx, pacer.NewDefault(pacer.MinSleep(minSleep), pacer.MaxSleep(maxSleep), pacer.DecayConstant(decayConstant))),
+		fmLimit: rate.NewLimiter(rate.Every(fileManagerInterval), 1),
 	}
 	f.setHTTPClient(fshttp.NewClient(ctx))
 	return f
