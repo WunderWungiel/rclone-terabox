@@ -116,3 +116,66 @@ func TestOpenServerIgnoresRange(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, testContent()[90:], b)
 }
+
+func TestOpenResumesCutDownload(t *testing.T) {
+	ft, o := setupDownload(t)
+	ft.dlinkScript = []int{30}
+	b, err := openAll(t, o)
+	require.NoError(t, err)
+	assert.Equal(t, testContent(), b)
+	ft.mu.Lock()
+	assert.Equal(t, 2, ft.dlinkHits)
+	assert.Equal(t, "bytes=30-99", ft.lastRange)
+	ft.mu.Unlock()
+}
+
+func TestOpenResumesCutRange(t *testing.T) {
+	ft, o := setupDownload(t)
+	ft.dlinkScript = []int{20, 5}
+	b, err := openAll(t, o, &fs.RangeOption{Start: 10, End: 59})
+	require.NoError(t, err)
+	assert.Equal(t, testContent()[10:60], b)
+	ft.mu.Lock()
+	assert.Equal(t, 3, ft.dlinkHits)
+	assert.Equal(t, "bytes=35-59", ft.lastRange)
+	ft.mu.Unlock()
+}
+
+func TestOpenResumesWithNewLink(t *testing.T) {
+	ft, o := setupDownload(t)
+	metas := ft.hit("/api/filemetas")
+	ft.dlinkScript = []int{40, -1}
+	b, err := openAll(t, o)
+	require.NoError(t, err)
+	assert.Equal(t, testContent(), b)
+	assert.Equal(t, metas+2, ft.hit("/api/filemetas")) // the first link, then a new one
+	ft.mu.Lock()
+	assert.Equal(t, 3, ft.dlinkHits)
+	assert.Equal(t, "bytes=40-99", ft.lastRange)
+	ft.mu.Unlock()
+}
+
+func TestOpenResumeGivesUp(t *testing.T) {
+	ft, o := setupDownload(t)
+	ctx, ci := fs.AddConfig(context.Background())
+	ci.LowLevelRetries = 3
+	ft.dlinkScript = []int{10, 0, 0, 0, 0, 0}
+	rc, err := o.Open(ctx)
+	require.NoError(t, err)
+	b, err := io.ReadAll(rc)
+	_ = rc.Close()
+	require.Error(t, err)
+	assert.Equal(t, testContent()[:10], b)
+	ft.mu.Lock()
+	assert.Equal(t, 1+3, ft.dlinkHits) // the first GET, then 3 resumes
+	ft.mu.Unlock()
+}
+
+func TestOpenResumesWhenServerIgnoresRange(t *testing.T) {
+	ft, o := setupDownload(t)
+	ft.ignoreRange = true
+	ft.dlinkScript = []int{30}
+	b, err := openAll(t, o, &fs.RangeOption{Start: 10, End: 59})
+	require.NoError(t, err)
+	assert.Equal(t, testContent()[10:60], b)
+}

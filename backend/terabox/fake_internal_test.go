@@ -98,7 +98,11 @@ type fakeTerabox struct {
 	// download state: dlinkHits counts GETs on the download host,
 	// lastRange is the Range header of the last one, dlinkFail answers
 	// that many of them with 403, ignoreRange serves whole files, and
-	// metasNoDlink leaves the dlink out of filemetas.
+	// metasNoDlink leaves the dlink out of filemetas. dlinkScript
+	// scripts the next GETs before dlinkFail applies: -1 answers 403,
+	// n >= 0 sends the headers of the full answer, n bytes of the body,
+	// then drops the connection.
+	dlinkScript  []int
 	dlinkHits    int
 	lastRange    string
 	dlinkFail    int
@@ -516,6 +520,17 @@ func (ft *fakeTerabox) serveDlink(w http.ResponseWriter, r *http.Request) {
 	ft.mu.Lock()
 	ft.dlinkHits++
 	ft.lastRange = r.Header.Get("Range")
+	cut := -1
+	if len(ft.dlinkScript) > 0 {
+		cut = ft.dlinkScript[0]
+		ft.dlinkScript = ft.dlinkScript[1:]
+		if cut < 0 {
+			ft.mu.Unlock()
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error_code":31045,"error_msg":"expired"}`))
+			return
+		}
+	}
 	if ft.dlinkFail > 0 {
 		ft.dlinkFail--
 		ft.mu.Unlock()
@@ -545,7 +560,27 @@ func (ft *fakeTerabox) serveDlink(w http.ResponseWriter, r *http.Request) {
 	if ignore {
 		r.Header.Del("Range")
 	}
+	if cut >= 0 {
+		w = &cutWriter{ResponseWriter: w, left: cut}
+	}
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
+}
+
+// cutWriter passes on left bytes of the body, then flushes them and
+// aborts the connection, like a download host dropping it mid-body.
+type cutWriter struct {
+	http.ResponseWriter
+	left int
+}
+
+func (c *cutWriter) Write(p []byte) (int, error) {
+	if len(p) > c.left {
+		_, _ = c.ResponseWriter.Write(p[:c.left])
+		c.ResponseWriter.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}
+	c.left -= len(p)
+	return c.ResponseWriter.Write(p)
 }
 
 // file returns the content at p (nil if missing).

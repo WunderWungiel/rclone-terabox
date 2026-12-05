@@ -168,18 +168,36 @@ func (f *Fs) signedDownloadLink(ctx context.Context, id uint64) (string, error) 
 // Open opens the object for reading.
 //
 // The download host needs the cookie (D7). A link the host refuses
-// (4xx) is fetched again once; a second refusal is returned.
+// (4xx) is fetched again once; a second refusal is returned. A body the
+// host cuts short is resumed from the next byte (see resumingReader).
 func (o *Object) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadCloser, error) {
 	fs.FixRangeOption(options, o.size)
 	var offset, limit int64 = 0, -1
+	var rest []fs.OpenOption
 	for _, opt := range options {
 		switch x := opt.(type) {
 		case *fs.RangeOption:
 			offset, limit = x.Decode(o.size)
 		case *fs.SeekOption:
 			offset, limit = x.Offset, -1
+		default:
+			rest = append(rest, opt)
 		}
 	}
+	end := o.size - 1
+	if limit >= 0 && offset+limit-1 < end {
+		end = offset + limit - 1
+	}
+	body, err := o.open(ctx, options, offset, limit)
+	if err != nil {
+		return nil, err
+	}
+	return &resumingReader{ctx: ctx, o: o, options: rest, body: body, pos: offset, end: end}, nil
+}
+
+// open GETs the object's content with options, which ask for limit
+// bytes (-1: all) from offset.
+func (o *Object) open(ctx context.Context, options []fs.OpenOption, offset, limit int64) (io.ReadCloser, error) {
 	for attempt := 1; ; attempt++ {
 		link, err := o.fs.downloadLink(ctx, o)
 		if err != nil {
@@ -210,6 +228,74 @@ func (o *Object) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadClo
 		return resp.Body, nil
 	}
 }
+
+// resumingReader reads bytes pos..end of o. When the download host cuts
+// the body short (an error, or EOF before end), it opens the rest of the
+// range again and carries on. It gives up after the low-level retries
+// count of cuts in a row that delivered no bytes.
+type resumingReader struct {
+	ctx     context.Context
+	o       *Object
+	options []fs.OpenOption // the caller's options without Range/Seek
+	body    io.ReadCloser
+	pos     int64 // offset of the next byte
+	end     int64 // offset of the last byte wanted
+	tries   int   // cuts in a row without progress
+	cutPos  int64 // pos at the last cut
+}
+
+func (r *resumingReader) Read(p []byte) (int, error) {
+	for {
+		n, err := r.body.Read(p)
+		r.pos += int64(n)
+		if err == io.EOF && r.pos <= r.end {
+			err = io.ErrUnexpectedEOF
+		}
+		if err == nil || err == io.EOF || n > 0 {
+			// Report the bytes now; a cut shows up again on the next Read.
+			if err != nil && err != io.EOF {
+				err = nil
+			}
+			return n, err
+		}
+		if rerr := r.resume(err); rerr != nil {
+			return 0, rerr
+		}
+	}
+}
+
+// resume replaces the body cut short by cause with one starting at pos.
+func (r *resumingReader) resume(cause error) error {
+	if r.ctx.Err() != nil {
+		return cause
+	}
+	if r.pos > r.cutPos {
+		r.tries = 0
+	}
+	r.cutPos = r.pos
+	r.tries++
+	if r.tries > fs.GetConfig(r.ctx).LowLevelRetries {
+		return fmt.Errorf("terabox: download cut short at byte %d, giving up: %w", r.pos, cause)
+	}
+	fs.Debugf(r.o, "download cut short at byte %d (%v): resuming (%d/%d)", r.pos, cause, r.tries, fs.GetConfig(r.ctx).LowLevelRetries)
+	_ = r.body.Close()
+	options := append([]fs.OpenOption{&fs.RangeOption{Start: r.pos, End: r.end}}, r.options...)
+	body, err := r.o.open(r.ctx, options, r.pos, r.end-r.pos+1)
+	if err != nil {
+		r.body = io.NopCloser(eofReader{})
+		return err
+	}
+	r.body = body
+	return nil
+}
+
+// Close closes the current body.
+func (r *resumingReader) Close() error { return r.body.Close() }
+
+// eofReader is an empty body left after a failed resume.
+type eofReader struct{}
+
+func (eofReader) Read([]byte) (int, error) { return 0, io.EOF }
 
 // fetch GETs a download link through the pacer.
 func (f *Fs) fetch(ctx context.Context, link string, options []fs.OpenOption) (*http.Response, error) {

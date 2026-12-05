@@ -150,6 +150,15 @@ writes through `mount` without a VFS cache) fail with
 `can't upload files of unknown size`. Use `--vfs-cache-mode writes` (or
 `full`) with `mount` and `serve`.
 
+### Downloads
+
+The download host sometimes drops the connection in the middle of a
+file (about once per 3 GiB in testing). The backend then asks for the
+rest of the file from the byte where it stopped, with a new download
+link if the old one is refused, so the reader (restic, `mount`, `serve`)
+sees no error. It gives up after `--low-level-retries` (default 10) cuts
+in a row that delivered no data.
+
 ### Deletes and the trash
 
 Deleted files and folders go to the Terabox trash (D9). The trash

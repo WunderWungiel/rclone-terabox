@@ -82,8 +82,9 @@ Every phase still succeeded: restic retried each failed request.
   `Didn't finish writing GET request (wrote 4718592/19076677 bytes):
   unexpected EOF`, or `connection reset by peer`. The download host
   dropped the connection mid-body. restic retried the pack and the
-  restore was identical to the source. The backend leaves this to the
-  caller (restic retries, `rclone copy` reopens).
+  restore was identical to the source. This build left the cut to the
+  caller; the backend now resumes such downloads itself (see
+  [Downloads](terabox.md#downloads)).
 - **Deletes refused as too frequent** (prune 81 and 114): `delete
   "/restic-soak/data/33/…" failed (errno 31034)`. restic retried each
   delete up to 10 times. The 2 in round 1's `backup2` weren't kept (the
