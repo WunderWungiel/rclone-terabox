@@ -215,7 +215,7 @@ func TestOverviewMatchesFs(t *testing.T) {
 }
 
 // TestDefaultEncoding pins the encoder to what `rclone test info
-// --terabox-encoding None` found unsafe (see info.json).
+// --terabox-encoding None` found unsafe (see "File names" in docs/terabox.md).
 func TestDefaultEncoding(t *testing.T) {
 	enc := defaultEncoding
 	for _, name := range []string{
