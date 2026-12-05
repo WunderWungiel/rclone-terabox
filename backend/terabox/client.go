@@ -334,8 +334,16 @@ func decodeAnswer(resp *http.Response, out any) error {
 	if code := env.Code(); code != 0 {
 		// errno 12 (batch failed) carries the per-item reasons
 		// (info[].errno) in the body: decode them for the caller.
-		if code == 12 && out != nil {
-			_ = json.Unmarshal(body, out)
+		if code == 12 {
+			if out != nil {
+				_ = json.Unmarshal(body, out)
+			}
+			// A transient item errno (e.g. 31034, rate limit, seen
+			// live on deletes) stands for the whole call, so the
+			// pacer waits and retries it.
+			if item := transientItemErrno(body); item != 0 {
+				code = item
+			}
 		}
 		return &api.Error{Errno: code, Status: resp.StatusCode, Message: env.ErrMsg, Header: resp.Header}
 	}
@@ -345,6 +353,25 @@ func decodeAnswer(resp *http.Response, out any) error {
 		}
 	}
 	return nil
+}
+
+// transientItemErrno returns the first rate-limit or retryable errno
+// in the info[] items of a batch answer, or 0.
+func transientItemErrno(body []byte) int {
+	var items struct {
+		Info []struct {
+			Errno int `json:"errno"`
+		} `json:"info"`
+	}
+	if json.Unmarshal(body, &items) != nil {
+		return 0
+	}
+	for _, it := range items.Info {
+		if api.IsRateLimit(it.Errno) || api.IsRetryable(it.Errno) {
+			return it.Errno
+		}
+	}
+	return 0
 }
 
 // shouldRetry returns whether resp/err deserve a retry, and err.

@@ -74,6 +74,10 @@ type fakeTerabox struct {
 
 	// failNext queues errnos per endpoint, answered before anything else.
 	failNext map[string][]int
+	// itemErrnoNext queues per-item errnos per endpoint: answered as
+	// errno 12 with info[0].errno set, before anything else (live:
+	// filemanager delete under load answers info[0].errno 31034).
+	itemErrnoNext map[string][]int
 	// failHTTP queues HTTP statuses per endpoint.
 	failHTTP map[string][]int
 	// alwaysErrno answers every request to the endpoint with that errno.
@@ -126,23 +130,24 @@ type fakeTerabox struct {
 
 func newFake(t testing.TB) *fakeTerabox {
 	ft := &fakeTerabox{
-		t:           t,
-		hits:        map[string]int{},
-		forms:       map[string]url.Values{},
-		nextID:      1000,
-		tree:        map[string]*fakeItem{"/": {id: 1, isDir: true}},
-		cookie:      "good",
-		jsToken:     "goodtoken",
-		failNext:    map[string][]int{},
-		failHTTP:    map[string][]int{},
-		alwaysErrno: map[string]int{},
-		queries:     map[string]url.Values{},
-		uploads:     map[string]map[int][]byte{},
-		chunkPosts:  map[int]int{},
-		chunkFail:   map[int]int{},
-		chunkBadMD5: map[int]int{},
-		trash:       map[uint64]string{},
-		tasks:       map[int64]int{},
+		t:             t,
+		hits:          map[string]int{},
+		forms:         map[string]url.Values{},
+		nextID:        1000,
+		tree:          map[string]*fakeItem{"/": {id: 1, isDir: true}},
+		cookie:        "good",
+		jsToken:       "goodtoken",
+		failNext:      map[string][]int{},
+		itemErrnoNext: map[string][]int{},
+		failHTTP:      map[string][]int{},
+		alwaysErrno:   map[string]int{},
+		queries:       map[string]url.Values{},
+		uploads:       map[string]map[int][]byte{},
+		chunkPosts:    map[int]int{},
+		chunkFail:     map[int]int{},
+		chunkBadMD5:   map[int]int{},
+		trash:         map[uint64]string{},
+		tasks:         map[int64]int{},
 	}
 	ft.srv = httptest.NewServer(http.HandlerFunc(ft.serve))
 	t.Cleanup(ft.srv.Close)
@@ -265,6 +270,12 @@ func (ft *fakeTerabox) serve(w http.ResponseWriter, r *http.Request) {
 		ft.failNext[p] = q[1:]
 		ft.mu.Unlock()
 		ft.reply(w, errnoBody(q[0]))
+		return
+	}
+	if q := ft.itemErrnoNext[p]; len(q) > 0 {
+		ft.itemErrnoNext[p] = q[1:]
+		ft.mu.Unlock()
+		ft.reply(w, map[string]any{"errno": 12, "info": []map[string]any{{"errno": q[0], "path": "/x"}}})
 		return
 	}
 	if code, ok := ft.alwaysErrno[p]; ok {

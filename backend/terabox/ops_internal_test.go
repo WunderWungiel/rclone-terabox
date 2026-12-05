@@ -282,3 +282,36 @@ func TestHardDeleteTrashNotReadyYet(t *testing.T) {
 	assert.False(t, ft.exists("/g"))
 	assert.Equal(t, 1, ft.trashLen())
 }
+
+// Live (restic prune, 50 GiB soak): a delete answers errno 12 with
+// info[0].errno 31034 (rate limit). It must be waited out and retried
+// like any rate limit, not returned.
+func TestDeleteItemRateLimitRetried(t *testing.T) {
+	fastBackoff(t)
+	ft := newFake(t)
+	ft.addFile("/f", []byte("x"))
+	f := mkUploadFs(t, ft, nil)
+	o, err := f.NewObject(context.Background(), "f")
+	require.NoError(t, err)
+	ft.mu.Lock()
+	ft.itemErrnoNext["/api/filemanager"] = []int{31034} // mkUploadFs: 2 low-level retries
+	ft.mu.Unlock()
+	require.NoError(t, o.Remove(context.Background()))
+	assert.False(t, ft.exists("/f"))
+	assert.Equal(t, 2, ft.hit("/api/filemanager"))
+}
+
+// A per-item errno that is not transient (-7) is still returned at once.
+func TestDeleteItemErrnoNotRetried(t *testing.T) {
+	ft := newFake(t)
+	ft.addFile("/f", []byte("x"))
+	f := mkUploadFs(t, ft, nil)
+	o, err := f.NewObject(context.Background(), "f")
+	require.NoError(t, err)
+	ft.mu.Lock()
+	ft.itemErrnoNext["/api/filemanager"] = []int{-7}
+	ft.mu.Unlock()
+	err = o.Remove(context.Background())
+	assert.True(t, isErrno(err, -7), "got %v", err)
+	assert.Equal(t, 1, ft.hit("/api/filemanager"))
+}
