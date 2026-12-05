@@ -468,7 +468,7 @@ func (ft *fakeTerabox) serveList(w http.ResponseWriter, r *http.Request) {
 }
 
 // newTestFs makes an Fs wired to the fake, with the given extra options.
-func newTestFs(t testing.TB, ctx context.Context, ft *fakeTerabox, m configmap.Simple) *Fs {
+func newTestFs(ctx context.Context, t testing.TB, ft *fakeTerabox, m configmap.Simple) *Fs {
 	t.Helper()
 	if m == nil {
 		m = configmap.Simple{}

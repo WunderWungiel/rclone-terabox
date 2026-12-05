@@ -48,7 +48,7 @@ func TestRetryOnRateLimit(t *testing.T) {
 	fastBackoff(t)
 	ft := newFake(t)
 	ft.failNext["/api/list"] = []int{31034, 31034}
-	f := newTestFs(t, context.Background(), ft, nil)
+	f := newTestFs(context.Background(), t, ft, nil)
 	var out api.ResponseList
 	_, err := f.call(context.Background(), listOpts("/"), false, &out)
 	require.NoError(t, err)
@@ -61,7 +61,7 @@ func TestRateLimitBounded(t *testing.T) {
 	ci.LowLevelRetries = 3
 	ft := newFake(t)
 	ft.alwaysErrno["/api/list"] = 31034
-	f := newTestFs(t, ctx, ft, nil)
+	f := newTestFs(ctx, t, ft, nil)
 	start := time.Now()
 	_, err := f.call(ctx, listOpts("/"), false, nil)
 	var apiErr *api.Error
@@ -76,14 +76,14 @@ func TestRetryHTTP(t *testing.T) {
 	for _, status := range []int{429, 500, 502, 503, 504, 509} {
 		ft := newFake(t)
 		ft.failHTTP["/api/list"] = []int{status}
-		f := newTestFs(t, context.Background(), ft, nil)
+		f := newTestFs(context.Background(), t, ft, nil)
 		_, err := f.call(context.Background(), listOpts("/"), false, nil)
 		require.NoError(t, err, "status %d", status)
 		assert.Equal(t, 2, ft.hit("/api/list"), "status %d", status)
 	}
 	ft := newFake(t)
 	ft.failHTTP["/api/list"] = []int{400}
-	f := newTestFs(t, context.Background(), ft, nil)
+	f := newTestFs(context.Background(), t, ft, nil)
 	_, err := f.call(context.Background(), listOpts("/"), false, nil)
 	var apiErr *api.Error
 	require.ErrorAs(t, err, &apiErr)
@@ -94,7 +94,7 @@ func TestRetryHTTP(t *testing.T) {
 func TestRetryRewindsBody(t *testing.T) {
 	ft := newFake(t)
 	ft.failHTTP["/api/filemanager"] = []int{500}
-	f := newTestFs(t, context.Background(), ft, nil)
+	f := newTestFs(context.Background(), t, ft, nil)
 	f.jsToken = ft.jsToken
 	_, err := f.call(context.Background(), renameOpts(), true, nil)
 	require.NoError(t, err)
@@ -110,7 +110,7 @@ func TestBadCookieClassified(t *testing.T) {
 	assert.False(t, api.IsBadCookie(&api.Error{Errno: -9}))
 
 	ft := newFake(t)
-	f := newTestFs(t, context.Background(), ft, configmap.Simple{"cookie": "ndus=expired"})
+	f := newTestFs(context.Background(), t, ft, configmap.Simple{"cookie": "ndus=expired"})
 	require.Nil(t, f.recoverAuth)
 	_, err := f.call(context.Background(), listOpts("/"), false, nil)
 	require.Error(t, err)
@@ -126,7 +126,7 @@ func TestMinus6WithPrefixSwitchesBaseURL(t *testing.T) {
 	ft := newFake(t)
 	ft.domainPrefix = "dm"
 	m := configmap.Simple{}
-	f := newTestFs(t, context.Background(), ft, m)
+	f := newTestFs(context.Background(), t, ft, m)
 	_, err := f.call(context.Background(), listOpts("/"), false, nil)
 	require.NoError(t, err)
 	require.Len(t, ft.hosts, 2)
@@ -139,7 +139,7 @@ func TestMinus6WithPrefixSwitchesBaseURL(t *testing.T) {
 
 func TestJsTokenRefreshNoStampede(t *testing.T) {
 	ft := newFake(t)
-	f := newTestFs(t, context.Background(), ft, nil)
+	f := newTestFs(context.Background(), t, ft, nil)
 	f.jsToken = "stale" // the fake only accepts "goodtoken"
 	var wg sync.WaitGroup
 	errs := make([]error, 16)
@@ -157,7 +157,7 @@ func TestJsTokenRefreshNoStampede(t *testing.T) {
 
 func TestEnsureTokenFetchesOnce(t *testing.T) {
 	ft := newFake(t)
-	f := newTestFs(t, context.Background(), ft, nil)
+	f := newTestFs(context.Background(), t, ft, nil)
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
@@ -173,7 +173,7 @@ func TestEnsureTokenFetchesOnce(t *testing.T) {
 func TestStaleTokenTwiceFails(t *testing.T) {
 	ft := newFake(t)
 	ft.tokenAlwaysStale = true
-	f := newTestFs(t, context.Background(), ft, nil)
+	f := newTestFs(context.Background(), t, ft, nil)
 	f.jsToken = "stale"
 	_, err := f.call(context.Background(), renameOpts(), true, nil)
 	var apiErr *api.Error
@@ -195,7 +195,7 @@ func TestCookieNotLogged(t *testing.T) {
 	t.Cleanup(func() { ci.LogLevel = oldLevel })
 	ctx := context.Background()
 	ft := newFake(t)
-	f := newTestFs(t, ctx, ft, configmap.Simple{"cookie": "ndus=" + secret})
+	f := newTestFs(ctx, t, ft, configmap.Simple{"cookie": "ndus=" + secret})
 	_, err := f.call(ctx, listOpts("/"), false, nil)
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), secret)
